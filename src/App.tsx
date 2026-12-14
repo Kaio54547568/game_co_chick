@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import Phaser from 'phaser';
-import { createPhaserGame } from './game/config';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import type { Game3DHandle, CameraMode, QualityLevel, InteractiveCandidateSummary3D, InteractiveZone3D } from './game3d/types';
+import { readGraphicsSettings } from './game3d/core/QualityManager';
+import { getLevelConfig } from './game/levels/levelConfig';
 import { eventBus } from './game/EventBus';
 import {
   PlayerProfile,
@@ -13,13 +14,10 @@ import {
 import {
   StorageService,
   createDefaultProfile,
-  calculateCongLuc,
 } from './services/storage';
 import { soundService } from './services/sound';
-import { CombatEngine } from './services/combatEngine';
 import { ProgressionEngine } from './services/progressionEngine';
 import { PropActivityService } from './services/propActivityService';
-import { INITIAL_ITEMS } from './data/itemsData';
 
 // UI Components
 import { StartScreen } from './components/StartScreen';
@@ -42,6 +40,31 @@ import { OpeningCutscene } from './components/OpeningCutscene';
 import { Analytics } from '@vercel/analytics/react';
 import { createUnitQuests } from './data/questsData';
 import { evaluateUnitUnlocks } from './data/progressionBalance';
+
+// The world needs encounter IDs. Older saves can contain only the enemy ID
+// or a boss flag. Adapt the view of that save, never rewrite its achievements.
+function worldState(profile: PlayerProfile) {
+  const unitId = profile.selectedUnitId || 'g10-u01';
+  const unit = profile.unitStates?.[unitId];
+  const level = getLevelConfig(unitId);
+  const defeated = new Set(profile.defeatedEnemyIds || []);
+  for (const mob of level.enemies) {
+    if (defeated.has(mob.enemyId)) defeated.add(mob.encounterId);
+  }
+  if (profile.bossDefeated || unit?.bossDefeated || defeated.has(level.climax.enemy.id)) {
+    defeated.add(level.climax.encounterId);
+  }
+  return {
+    unitId,
+    grade: profile.selectedGrade || level.grade,
+    unitProgress: profile.unitProgress,
+    defeatedEnemyIds: Array.from(defeated),
+    completedPropIds: [...(unit?.completedPropIds ?? []), ...(profile.completedPropIds ?? [])],
+  };
+}
+
+type WorldStatus = 'loading' | 'ready' | 'unavailable';
+type Encounter = { enemy: CombatEnemy; encounterId?: string };
 
 export const App: React.FC = () => {
   const [profile, setProfile] = useState<PlayerProfile | null>(() => StorageService.loadProfile());
@@ -71,31 +94,25 @@ export const App: React.FC = () => {
   // Interactive near zone status
   const [isNearZone, setIsNearZone] = useState<boolean>(false);
   const [nearZonePrompt, setNearZonePrompt] = useState<string>('');
-  const [nearbyCandidates, setNearbyCandidates] = useState<any[]>([]);
+  const [nearbyCandidates, setNearbyCandidates] = useState<InteractiveCandidateSummary3D[]>([]);
   const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(0);
 
   // Notification Toast
   const [notification, setNotification] = useState<string | null>(null);
 
-  // Phaser instance reference
-  const phaserGameRef = useRef<Phaser.Game | null>(null);
+  const game3dRef = useRef<Game3DHandle | null>(null);
   const gameContainerRef = useRef<HTMLDivElement>(null);
-
+  const playArea = useRef<HTMLDivElement>(null);
+  const [worldStatus, setWorldStatus] = useState<WorldStatus>('loading');
+  const [retry, setRetry] = useState(0);
+  const [graphics, setGraphics] = useState(readGraphicsSettings);
+  const playing = isGameStarted && !!profile && !showOpening;
+  const toastTimer = useRef<number>();
   const showNotification = (msg: string) => {
+    window.clearTimeout(toastTimer.current);
     setNotification(msg);
-    setTimeout(() => {
-      setNotification((curr) => (curr === msg ? null : curr));
-    }, 3000);
+    toastTimer.current = window.setTimeout(() => setNotification(null), 3000);
   };
-
-  // Tự động lưu tiến độ vào localStorage khi profile thay đổi
-  useEffect(() => {
-    if (profile) {
-      StorageService.saveProfile(profile);
-      eventBus.emit('updateUnitProgress', profile.unitProgress);
-      eventBus.emit('updateDefeatedEnemyIds', profile.defeatedEnemyIds || []);
-    }
-  }, [profile]);
 
   // Khóa di chuyển khi có bất kỳ modal nào mở
   const isAnyModalOpen =
@@ -113,11 +130,60 @@ export const App: React.FC = () => {
     showUnitSelect ||
     showPropActivity;
 
+  // Async imports can finish after a cutscene, reset or unit selection.
+  // Use the last committed props, not a stale snapshot from the loading frame.
+  const latest = useRef({ profile, isAnyModalOpen, graphics });
+  useLayoutEffect(() => {
+    latest.current = { profile, isAnyModalOpen, graphics };
+    if (playArea.current) playArea.current.inert = isAnyModalOpen;
+  }, [profile, isAnyModalOpen, graphics]);
+
   useEffect(() => {
     eventBus.emit('lockMovement', isAnyModalOpen);
   }, [isAnyModalOpen]);
 
-  // Lắng nghe sự kiện từ Phaser EventBus
+  const loadedUnit = useRef<string>();
+  useEffect(() => {
+    if (!profile) return;
+    StorageService.saveProfile(profile);
+    const state = worldState(profile);
+    // Side effects belong here, not inside a React state updater. StrictMode
+    // can evaluate the updater twice, which used to tear down the map twice.
+    if (loadedUnit.current && loadedUnit.current !== state.unitId) {
+      loadedUnit.current = state.unitId;
+      eventBus.emit('changeUnit', state);
+    }
+    eventBus.emit('updateUnitProgress', state.unitProgress);
+    eventBus.emit('updateDefeatedEnemyIds', state.defeatedEnemyIds);
+    eventBus.emit('updateCompletedPropIds', state.completedPropIds);
+  }, [profile]);
+
+  useEffect(() => {
+    if (profile?.equipment) eventBus.emit('updatePlayerEquipment', profile.equipment);
+  }, [profile?.equipment]);
+
+  useEffect(() => {
+    if (profile?.gender) eventBus.emit('changeGender', profile.gender);
+  }, [profile?.gender]);
+
+  useEffect(() => {
+    const unbindCamera = eventBus.on('cameraModeChanged', (cameraMode: CameraMode) => {
+      setGraphics(prev => ({ ...prev, cameraMode }));
+    });
+    const unbindQuality = eventBus.on('qualityChanged', (quality: QualityLevel) => {
+      setGraphics(prev => ({ ...prev, quality }));
+    });
+    const unbindFps = eventBus.on('setShowFps', (showFps: boolean) => {
+      setGraphics(prev => ({ ...prev, showFps }));
+    });
+    return () => {
+      unbindCamera();
+      unbindQuality();
+      unbindFps();
+      window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
   useEffect(() => {
     const unsubDialogue = eventBus.on('openDialogue', (npcId: string) => {
       setDialogueNpc(npcId);
@@ -132,7 +198,7 @@ export const App: React.FC = () => {
       setShowTraining(true);
     });
 
-    const unsubMobCombat = eventBus.on('openMobCombat', (payload: any) => {
+    const unsubMobCombat = eventBus.on('openMobCombat', (payload: Encounter | string) => {
       if (payload && typeof payload === 'object' && payload.enemy) {
         setActiveCombatEnemy(payload.enemy);
         setActiveEncounterId(payload.encounterId || null);
@@ -140,20 +206,20 @@ export const App: React.FC = () => {
       } else {
         const enemyId = typeof payload === 'string' ? payload : 'sword_disciple';
         setActiveCombatEnemy(null);
-        setActiveEncounterId(`${profile?.selectedUnitId || 'g10-u01'}_enc_${enemyId}`);
+        setActiveEncounterId(`${latest.current.profile?.selectedUnitId || 'g10-u01'}_enc_${enemyId}`);
         setCombatEnemyType(enemyId);
       }
       setShowCombat(true);
     });
 
-    const unsubBossCombat = eventBus.on('openBossCombat', (payload?: any) => {
+    const unsubBossCombat = eventBus.on('openBossCombat', (payload?: Encounter) => {
       if (payload && payload.enemy) {
         setActiveCombatEnemy(payload.enemy);
         setActiveEncounterId(payload.encounterId || null);
         setCombatEnemyType(payload.enemy.id);
       } else {
         setActiveCombatEnemy(null);
-        setActiveEncounterId(`${profile?.selectedUnitId || 'g10-u01'}_boss`);
+        setActiveEncounterId(`${latest.current.profile?.selectedUnitId || 'g10-u01'}_boss`);
         setCombatEnemyType('boss_disorder');
       }
       setShowCombat(true);
@@ -163,8 +229,8 @@ export const App: React.FC = () => {
       'nearInteractiveZone',
       (data: {
         near: boolean;
-        zone: any;
-        candidates?: any[];
+        zone: InteractiveZone3D | null;
+        candidates?: InteractiveCandidateSummary3D[];
         selectedIndex?: number;
       }) => {
         setIsNearZone(data.near);
@@ -203,44 +269,75 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Khởi tạo game Phaser khi người chơi bắt đầu
-  const initGame = (prof: PlayerProfile, movementLocked = false) => {
-    setProfile(prof);
-    setIsGameStarted(true);
-
-    if (!phaserGameRef.current && gameContainerRef.current) {
-      phaserGameRef.current = createPhaserGame(gameContainerRef.current, prof.gender, { unitId: prof.selectedUnitId, unitProgress: prof.unitProgress, defeatedEnemyIds: prof.defeatedEnemyIds, movementLocked });
-    } else if (phaserGameRef.current) {
-      eventBus.emit('changeGender', prof.gender);
+  useEffect(() => {
+    const host = gameContainerRef.current;
+    if (!playing || !host) return;
+    let disposed = false;
+    let failed = false;
+    setWorldStatus('loading');
+    const unavailable = (error: unknown) => {
+      if (disposed || failed) return;
+      failed = true;
+      console.warn('Không thể khởi chạy thế giới 3D.', error);
+      setWorldStatus('unavailable');
+    };
+    async function mount(parent: HTMLElement) {
+      const { createGame3D } = await import('./game3d');
+      const { profile: save, isAnyModalOpen, graphics } = latest.current;
+      if (disposed || !save) return;
+      const world = createGame3D(parent, {
+        ...worldState(save),
+        name: save.name,
+        gender: save.gender,
+        equipment: save.equipment,
+        movementLocked: isAnyModalOpen,
+        quality: graphics.quality,
+        cameraMode: graphics.cameraMode,
+        onWebGLFallback: unavailable,
+      });
+      if (failed || disposed) {
+        world.destroy();
+        return;
+      }
+      game3dRef.current = world;
+      loadedUnit.current = world.getCurrentUnitId();
+      setWorldStatus('ready');
     }
-
-    eventBus.emit('updateUnitProgress', prof.unitProgress);
-    eventBus.emit('updateDefeatedEnemyIds', prof.defeatedEnemyIds || []);
-  };
+    void mount(host).catch(unavailable);
+    return () => {
+      disposed = true;
+      loadedUnit.current = undefined;
+      game3dRef.current?.destroy();
+      game3dRef.current = null;
+    };
+  }, [playing, retry]);
 
   const handleStartNewGame = (name: string, gender: Gender) => {
-    const newProf = createDefaultProfile(name, gender);
-    initGame(newProf, true);
+    setProfile(createDefaultProfile(name, gender));
+    setIsGameStarted(true);
     setShowOpening(true);
   };
 
   const handleResumeGame = () => {
     if (profile) {
-      initGame(profile);
+      setIsGameStarted(true);
       showNotification(`Chào mừng trở lại, ${profile.name}!`);
     }
   };
 
   const handleResetProgress = () => {
+    game3dRef.current?.destroy();
+    game3dRef.current = null;
+    setIsNearZone(false);
+    setNotification(null);
+    setWorldStatus('loading');
     setProfile(null);
     setIsGameStarted(false);
-    if (phaserGameRef.current) {
-      phaserGameRef.current.destroy(true);
-      phaserGameRef.current = null;
-    }
   };
 
   const handleSelectUnit = (unitId: string, grade: 10 | 11 | 12) => {
+    const uNum = parseInt(unitId.split('-u')[1] || '1', 10);
+    showNotification(`Đã mở bài ${uNum} · Lớp ${grade}`);
     setProfile((prev) => {
       if (!prev) return prev;
       const currentUnitId = prev.selectedUnitId || 'g10-u01';
@@ -257,7 +354,7 @@ export const App: React.FC = () => {
           defeatedEnemyIds: prev.defeatedEnemyIds,
           bossDefeated: prev.bossDefeated,
           learnedVocabIds: prev.learnedVocabIds,
-          completedPropIds: prev.completedPropIds || updatedStates[currentUnitId].completedPropIds || [],
+          completedPropIds: updatedStates[currentUnitId].completedPropIds || [],
           guardianQuestStates: (prev.guardianQuestStates && prev.guardianQuestStates[currentUnitId]) || updatedStates[currentUnitId].guardianQuestStates || {},
           isCompleted: prev.bossDefeated || prev.unitProgress >= 100,
           lastPlayedAt: Date.now(),
@@ -266,7 +363,6 @@ export const App: React.FC = () => {
 
       const evaluatedStates = evaluateUnitUnlocks(updatedStates);
 
-      const uNum = parseInt(unitId.split('-u')[1] || '1', 10);
       const targetState = evaluatedStates[unitId] || {
         unitId,
         grade,
@@ -300,16 +396,6 @@ export const App: React.FC = () => {
         learnedVocabIds: targetState.learnedVocabIds,
       };
 
-      eventBus.emit('changeUnit', {
-        unitId,
-        grade,
-        unitProgress: targetState.progress,
-        defeatedEnemyIds: targetState.defeatedEnemyIds,
-      });
-      eventBus.emit('updateUnitProgress', targetState.progress);
-      eventBus.emit('updateDefeatedEnemyIds', targetState.defeatedEnemyIds);
-
-      showNotification(`Đã mở bài ${uNum} · Lớp ${grade}`);
       return updatedProfile;
     });
   };
@@ -508,40 +594,60 @@ export const App: React.FC = () => {
 
   return (
     <div className="game-shell relative w-screen overflow-hidden bg-[#0c0d10] font-sans">
-      {/* Phaser Canvas Root */}
-      <div ref={gameContainerRef} id="game-container" className="w-full h-full absolute inset-0 z-0" />
+      <div ref={playArea}>
+        <div ref={gameContainerRef} id="game-container" data-world={playing ? worldStatus : 'inactive'}
+          className="w-full h-full absolute inset-0 z-0 overflow-hidden" />
+        {playing && worldStatus === 'loading' && (
+          <div role="status" className="world-wait absolute inset-0 grid place-items-center text-sm text-amber-100">
+            Đang mở cổng Sơn Môn…
+          </div>
+        )}
+        {playing && worldStatus === 'unavailable' && (
+          <div className="world-wait absolute inset-0 grid place-items-center overflow-y-auto px-4 py-6">
+            <section className="max-w-sm rounded-2xl border border-amber-400/40 bg-stone-950/90 p-5 text-center shadow-xl">
+              <h2 role="alert" className="text-lg font-bold text-amber-200">Chưa mở được thế giới 3D</h2>
+              <p className="mt-2 text-sm text-stone-200">Kiểm tra kết nối và WebGL 2 trên trình duyệt. Bạn vẫn có thể học từ và luyện tập với tiến độ hiện tại.</p>
+              <button onClick={() => setRetry(n => n + 1)} className="mt-4 min-h-11 w-full rounded-xl bg-amber-300 font-bold text-stone-950">Thử lại</button>
+              <div className="mt-2 grid grid-cols-2 gap-2 text-sm text-amber-100">
+                <button className="min-h-11 rounded-xl bg-white/10" onClick={() => setShowVocabulary(true)}>Học từ</button>
+                <button className="min-h-11 rounded-xl bg-white/10" onClick={() => setShowTraining(true)}>Luyện tập</button>
+              </div>
+            </section>
+          </div>
+        )}
 
-      {/* In-Game HUD Elements (when playing) */}
-      {isGameStarted && profile && (
-        <>
-          <TopHUD
-            profile={profile}
-            currentQuest={currentQuest}
-            onOpenQuestModal={() => setShowQuests(true)}
-            onOpenUnitSelect={() => setShowUnitSelect(true)}
-          />
+        {playing && worldStatus === 'ready' && profile && (
+          <>
+            <TopHUD
+              profile={profile}
+              currentQuest={currentQuest}
+              onOpenQuestModal={() => setShowQuests(true)}
+              onOpenUnitSelect={() => setShowUnitSelect(true)}
+            />
 
-          <Minimap
-            profile={profile}
-            currentQuest={currentQuest}
-            onOpenQuestModal={() => setShowQuests(true)}
-          />
+            <Minimap
+              blocked={isAnyModalOpen}
+              profile={profile}
+              currentQuest={currentQuest}
+              onOpenQuestModal={() => setShowQuests(true)}
+            />
 
-          <BottomNav
-            onOpenQuests={() => setShowQuests(true)}
-            onOpenVocabulary={() => setShowVocabulary(true)}
-            onOpenInventory={() => setShowInventory(true)}
-            onOpenSettings={() => setShowSettings(true)}
-            isNearZone={isNearZone}
-            nearZonePrompt={nearZonePrompt}
-            candidates={nearbyCandidates}
-            selectedIndex={selectedCandidateIndex}
-          />
+            <BottomNav
+              onOpenQuests={() => setShowQuests(true)}
+              onOpenVocabulary={() => setShowVocabulary(true)}
+              onOpenInventory={() => setShowInventory(true)}
+              onOpenSettings={() => setShowSettings(true)}
+              isNearZone={isNearZone}
+              nearZonePrompt={nearZonePrompt}
+              candidates={nearbyCandidates}
+              selectedIndex={selectedCandidateIndex}
+            />
 
-          {/* Virtual Joystick for Touch Devices */}
-          <VirtualJoystickUI />
-        </>
-      )}
+            {/* Virtual Joystick for Touch Devices */}
+            <VirtualJoystickUI />
+          </>
+        )}
+      </div>
 
       {/* Toast Notification */}
       {notification && (
@@ -614,6 +720,7 @@ export const App: React.FC = () => {
       {/* Combat Overlay (Combat arena) */}
       {showCombat && profile && (
         <CombatOverlay
+          quality={graphics.quality}
           profile={profile}
           enemyType={combatEnemyType}
           combatEnemy={activeCombatEnemy}
@@ -677,6 +784,7 @@ export const App: React.FC = () => {
       {/* Settings Modal */}
       {showSettings && (
         <SettingsModal
+          graphics={graphics}
           onResetProgress={handleResetProgress}
           onClose={() => setShowSettings(false)}
         />

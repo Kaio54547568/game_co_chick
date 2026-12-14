@@ -34,6 +34,7 @@ dist-ssr/
 tools/.chrome-review/
 tools/.edge-*/
 tools/*.png
+tools/qa_3d_screenshots/
 
 # Large redundant archives
 *.zip

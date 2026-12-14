@@ -7,6 +7,9 @@ import {
   DialogueTacticalChoice,
   ComboStepItem,
 } from '../types/game';
+import type { QualityLevel } from '../game3d/types';
+
+import type { CombatStageAction, CombatStage3DProps } from './CombatStage3D';
 import { UnitContentService } from '../services/unitContentService';
 import { soundService } from '../services/sound';
 import { speechService } from '../services/speechService';
@@ -30,7 +33,24 @@ import {
   Sparkles,
 } from 'lucide-react';
 
+const BOSS_PHASE_TWO_SECONDS = 20;
+
+// A missing optional stage chunk must not disable a timed question.
+const CombatStage3D = React.lazy(async () => {
+  try {
+    const stage = await import('./CombatStage3D');
+    return { default: stage.CombatStage3D };
+  } catch {
+    return { default: (props: CombatStage3DProps) => (
+      <div data-combat-stage="offline" className="absolute inset-0 grid place-items-center text-sm text-stone-200">
+        {props.enemy.name} · Chế độ học không có hiệu ứng 3D
+      </div>
+    ) };
+  }
+});
+
 interface CombatOverlayProps {
+  quality: QualityLevel;
   profile: PlayerProfile;
   enemyType: 'sword_disciple' | 'mist_demon' | 'boss_disorder' | string;
   combatEnemy?: CombatEnemy | null;
@@ -44,6 +64,7 @@ interface CombatOverlayProps {
 
 export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   profile,
+  quality,
   enemyType,
   combatEnemy,
   encounterId,
@@ -102,7 +123,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     questionPool.current[questionIdx % questionPool.current.length] || allUnitQuestions[0];
 
   const currentMode: CombatMode = currentQuestion.combatMode || initialEnemy.combatMode || 'standard';
-  const questionTimeLimit = bossPhase === 2 ? 20 : Math.max(currentMode === 'triple_combo' ? 45 : 30, currentQuestion.timeLimit || 0);
+  const questionTimeLimit = bossPhase === 2 ? BOSS_PHASE_TWO_SECONDS : Math.max(currentMode === 'triple_combo' ? 45 : 30, currentQuestion.timeLimit || 0);
 
   // Tactical Briefing before combat begins
   const [showBriefing, setShowBriefing] = useState<boolean>(
@@ -144,15 +165,23 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   const [comboStepOrderedWords, setComboStepOrderedWords] = useState<string[]>([]);
   const [comboStepAvailWords, setComboStepAvailWords] = useState<string[]>([]);
 
-  // Visual Effects
-  const [vfxSpark, setVfxSpark] = useState<'critical' | 'hit' | null>(null);
-  const [shakeScreen, setShakeScreen] = useState<boolean>(false);
-  const [playerFlashRed, setPlayerFlashRed] = useState<boolean>(false);
-  const [enemyFlashRed, setEnemyFlashRed] = useState<boolean>(false);
-  const [floatingDamage, setFloatingDamage] = useState<{ text: string; isCrit: boolean; isPlayer: boolean } | null>(null);
+  // One visual dispatch per resolved turn. A buff shares its attack event;
+  // a React batch must never replace an attack with a second visual update.
+  const stageSeq = useRef(0);
+  const [stageAction, setStageAction] = useState<CombatStageAction | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
 
   // Game End State
   const [combatOutcome, setCombatOutcome] = useState<'victory' | 'defeat' | null>(null);
+
+  useEffect(() => {
+    if (turnResult && feedback.current && panel.current) {
+      panel.current.scrollTop = panel.current.scrollHeight;
+    } else if (panel.current) {
+      panel.current.scrollTop = 0;
+    }
+  }, [turnResult, questionIdx, comboStepIndex]);
 
   // Setup per-question mode state whenever currentQuestion changes
   useEffect(() => {
@@ -368,7 +397,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     processAnswerResult(isCorrect, responseTimeSec, choice.text, {
       damageMultiplier: dMult,
       enemyAttackMultiplier: eMult,
-    });
+    }, choice.buffEffect);
   };
 
   // --- MODE 6: Liên Hoàn Tam Chiêu Handler ---
@@ -473,7 +502,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     isCorrect: boolean,
     responseTimeSec: number,
     selected: string | null,
-    extraMods?: CombatTurnModifiers
+    extraMods?: CombatTurnModifiers,
+    buff?: DialogueTacticalChoice['buffEffect']
   ) => {
     setIsAnswered(true);
 
@@ -497,36 +527,32 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
       mods
     );
 
-    setTurnResult(result);
     setCombo(result.comboCount);
 
     if (result.isCorrect) {
-      if (result.isCritical) {
-        soundService.playCritical();
-        setVfxSpark('critical');
-        setShakeScreen(true);
-        setTimeout(() => setShakeScreen(false), 400);
-      } else {
-        soundService.playHit();
-        setVfxSpark('hit');
-      }
-
-      setEnemyFlashRed(true);
-      setTimeout(() => {
-        setEnemyFlashRed(false);
-        setVfxSpark(null);
-      }, 350);
+      if (result.isCritical) soundService.playCritical();
+      else soundService.playHit();
 
       const requiredQs = initialEnemy.requiredQuestionsCount || 1;
       const damagePerQuestion = Math.ceil(initialEnemy.maxHp / requiredQs);
       const effectiveDamage = Math.max(result.damageToEnemy, damagePerQuestion);
 
       const nextEnemyHp = Math.max(0, enemyHp - effectiveDamage);
+      // The educational minimum can raise the base hit, and the last hit
+      // can overkill. Display only HP actually lost in both UI surfaces;
+      // retain the engine's hint, buff and combo feedback.
+      const applied = enemyHp - nextEnemyHp;
+      setTurnResult({
+        ...result,
+        damageToEnemy: applied,
+        feedbackText: result.feedbackText.replace(
+          `${result.damageToEnemy} sát thương`, `${applied} sát thương`
+        ),
+      });
       setEnemyHp(nextEnemyHp);
-      setFloatingDamage({
-        text: `-${effectiveDamage} ${result.isCritical ? 'CRITICAL!' : ''}`,
-        isCrit: result.isCritical,
-        isPlayer: false,
+      setStageAction({
+        seq: ++stageSeq.current, type: 'player_attack', isCrit: result.isCritical,
+        combo: result.comboCount, damage: applied, buff,
       });
 
       if (nextEnemyHp <= 0) {
@@ -536,41 +562,31 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
         } else {
           setTimeout(() => {
             soundService.playVictory();
+            setStageAction({ seq: ++stageSeq.current, type: 'victory' });
             setCombatOutcome('victory');
           }, 600);
           return;
         }
       }
     } else {
+      setTurnResult(result);
       soundService.playError();
-      setPlayerFlashRed(true);
-      setShakeScreen(true);
-      setTimeout(() => {
-        setPlayerFlashRed(false);
-        setShakeScreen(false);
-      }, 350);
-
       const nextPlayerHp = Math.max(0, playerHp - result.damageToPlayer);
       setPlayerHp(nextPlayerHp);
       onPlayerTakeDamage(result.damageToPlayer);
 
-      setFloatingDamage({
-        text: `-${result.damageToPlayer}`,
-        isCrit: false,
-        isPlayer: true,
+      setStageAction({
+        seq: ++stageSeq.current, type: 'enemy_attack', damage: result.damageToPlayer, buff,
       });
 
       if (nextPlayerHp <= 0) {
         setTimeout(() => {
+          setStageAction({ seq: ++stageSeq.current, type: 'defeat' });
           setCombatOutcome('defeat');
         }, 600);
         return;
       }
     }
-
-    setTimeout(() => {
-      setFloatingDamage(null);
-    }, 1200);
   };
 
   // Boss Phase Transition
@@ -597,8 +613,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     setIsAnswered(false);
     setSelectedOption(null);
     setTurnResult(null);
-    setVfxSpark(null);
-    setFloatingDamage(null);
     setDamageMultiplier(1.0);
     setEnemyAttackMultiplier(1.0);
 
@@ -660,6 +674,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   };
 
   const handleRetry = () => {
+    setStageAction({ seq: ++stageSeq.current, type: 'intro' });
     onSyncHp(profile.stats.maxHp);
     setPlayerHp(profile.stats.maxHp);
     setEnemyHp(initialEnemy.hp);
@@ -702,23 +717,16 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     profile.selectedUnitId || ''
   );
 
-  return (
-    <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90 select-none overflow-hidden ${
-        shakeScreen ? 'animate-screen-shake' : ''
-      }`}
-    >
-      {/* Arena Background */}
-      <div
-        className="absolute inset-0 bg-cover bg-center opacity-40 filter contrast-125"
-        style={{ backgroundImage: 'url(/assets/game/combat/courtyard_arena.jpg)' }}
-      />
-      <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/80 to-transparent" />
+  const damage = stageAction?.type === 'player_attack' || stageAction?.type === 'enemy_attack'
+    ? stageAction : null;
+  const critical = damage?.type === 'player_attack' && damage.isCrit;
 
-      {/* Main Combat Stage */}
-      <div className="relative z-10 w-full max-w-4xl h-full max-h-[96vh] flex flex-col justify-between">
+  return (
+    <div className="duel-overlay fixed inset-0 z-50 flex items-center justify-center select-none overflow-hidden"
+      data-combat-mode={currentMode} role="dialog" aria-label={`Quyết đấu: ${initialEnemy.name}`} aria-modal="true">
+      <div className="duel-shell relative w-full h-full">
         {/* Top Header: Combat Mode & Info */}
-        <div className="flex items-center justify-between px-2 pt-1">
+        <div className="duel-header flex items-center justify-between gap-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-xs font-bold px-2 py-0.5 rounded border ${modeBadge.color}`}>
               {modeBadge.label}
@@ -727,12 +735,14 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
             {isBoss && (
               <span
                 className={`text-xs font-bold px-2.5 py-0.5 rounded border ${
-                  bossPhase === 2
+                  isPhaseTransitioning || bossPhase === 2
                     ? 'bg-red-950/90 border-red-500 text-red-300 animate-pulse'
                     : 'bg-amber-950/90 border-amber-500 text-amber-300'
                 }`}
               >
-                Boss giai đoạn {bossPhase}: {bossPhase === 2 ? 'Cuồng nộ' : 'Trấn thủ'}
+                {isPhaseTransitioning
+                  ? 'Boss chuyển sang giai đoạn 2'
+                  : `Boss giai đoạn ${bossPhase}: ${bossPhase === 2 ? 'Cuồng nộ' : 'Trấn thủ'}`}
               </span>
             )}
 
@@ -746,136 +756,81 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
           <button
             onClick={handleRetreat}
-            className="p-1 rounded bg-stone-900/80 hover:bg-stone-800 text-stone-400 hover:text-stone-100 transition"
+            aria-label="Rút lui"
+            disabled={showBriefing || !!combatOutcome || isPhaseTransitioning}
+            className="grid size-10 shrink-0 place-items-center disabled:invisible p-1 rounded bg-stone-900/80 hover:bg-stone-800 text-stone-400 hover:text-stone-100 transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Middle: Fighters Stage */}
-        <div className="relative flex items-center justify-between px-4 sm:px-12 my-auto">
-          {/* Left Fighter: Player */}
-          <div className="flex flex-col items-center">
-            <div className="w-32 sm:w-44 mb-2 bg-stone-950/90 border border-amber-600/50 rounded-lg p-1.5 shadow-lg">
-              <div className="flex justify-between text-[11px] font-bold text-amber-200 mb-0.5">
-                <span>{profile.name}</span>
-                <span>
-                  {playerHp}/{profile.stats.maxHp}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-stone-900 rounded-full overflow-hidden border border-red-950">
-                <div
-                  className="h-full bg-gradient-to-r from-red-600 to-rose-400 transition-all duration-300"
-                  style={{ width: `${playerHpPercent}%` }}
-                />
-              </div>
+        <div className="duel-life grid grid-cols-2 items-center gap-3 sm:gap-10">
+          <div className="min-w-0">
+            <div className="flex justify-between gap-1 text-[11px] font-bold text-amber-200">
+              <span className="truncate">{profile.name}</span>
+              <span className="tabular-nums">{playerHp}/{profile.stats.maxHp}</span>
             </div>
-
-            <div
-              className={`relative transition duration-200 ${
-                playerFlashRed ? 'filter drop-shadow-[0_0_15px_rgba(255,0,0,0.8)] scale-95' : ''
-              }`}
-            >
-              <img
-                src={
-                  profile.gender === 'female'
-                    ? '/assets/game/characters/player/female_idle.png'
-                    : '/assets/game/characters/player/male_idle.png'
-                }
-                alt="Player"
-                className="w-28 sm:w-36 h-36 sm:h-44 object-contain filter drop-shadow-2xl"
-              />
+            <div role="meter" aria-label="Sinh lực của bạn" aria-valuenow={playerHp} aria-valuemin={0} aria-valuemax={profile.stats.maxHp}
+              className="mt-1 h-2 overflow-hidden rounded-full bg-white/15">
+              <div className="h-full bg-gradient-to-r from-emerald-600 to-emerald-300 transition-all duration-300"
+                style={{ width: `${playerHpPercent}%` }} />
             </div>
           </div>
-
-          {/* Floating Damage Text */}
-          {floatingDamage && (
-            <div
-              className={`absolute top-1/3 ${
-                floatingDamage.isPlayer ? 'left-1/4' : 'right-1/4'
-              } transform -translate-y-8 text-2xl sm:text-4xl font-black italic tracking-wider animate-bounce drop-shadow-[0_4px_10px_rgba(0,0,0,1)] ${
-                floatingDamage.isCrit
-                  ? 'text-yellow-300 drop-shadow-[0_0_12px_rgba(255,215,0,0.9)]'
-                  : floatingDamage.isPlayer
-                  ? 'text-red-500'
-                  : 'text-amber-400'
-              }`}
-            >
-              {floatingDamage.text}
+          <div className="min-w-0">
+            <div className="flex justify-between gap-1 text-[11px] font-bold text-red-200">
+              <span className="truncate" title={initialEnemy.name}>{initialEnemy.name}</span>
+              <span className="tabular-nums">{enemyHp}/{enemyMaxHp}</span>
             </div>
-          )}
-
-          {/* Spark VFX */}
-          {vfxSpark && (
-            <div className="absolute right-1/4 top-1/3 transform -translate-y-6 pointer-events-none animate-slash-flash">
-              <img
-                src={
-                  vfxSpark === 'critical'
-                    ? '/assets/game/vfx/critical_spark.png'
-                    : '/assets/game/vfx/hit_spark.png'
-                }
-                alt="VFX"
-                className="w-28 sm:w-40 h-28 sm:h-40 object-contain"
-              />
-            </div>
-          )}
-
-          {/* Right Fighter: Enemy / Boss */}
-          <div className="flex flex-col items-center">
-            <div className="w-32 sm:w-48 mb-2 bg-stone-950/90 border border-red-700/60 rounded-lg p-1.5 shadow-lg">
-              <div className="flex justify-between text-[11px] font-bold text-red-200 mb-0.5">
-                <span className="truncate max-w-[100px]">{initialEnemy.name}</span>
-                <span>
-                  {enemyHp}/{enemyMaxHp}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-stone-900 rounded-full overflow-hidden border border-red-950">
-                <div
-                  className="h-full bg-gradient-to-r from-red-700 to-amber-500 transition-all duration-300"
-                  style={{ width: `${enemyHpPercent}%` }}
-                />
-              </div>
-            </div>
-
-            <div
-              className={`relative transition duration-200 ${
-                enemyFlashRed ? 'filter drop-shadow-[0_0_20px_rgba(255,0,0,0.9)] scale-95' : ''
-              } ${bossPhase === 2 ? 'filter drop-shadow-[0_0_25px_rgba(255,50,50,0.8)]' : ''}`}
-            >
-              <img
-                src={initialEnemy.spriteKey}
-                alt={initialEnemy.name}
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = '/assets/game/characters/bosses/loan_ngu_kiem_ma.png';
-                }}
-                className={`object-contain filter drop-shadow-2xl ${
-                  isBoss ? 'w-36 sm:w-52 h-44 sm:h-56' : 'w-28 sm:w-36 h-36 sm:h-44'
-                }`}
-              />
+            <div role="meter" aria-label="Sinh lực đối thủ" aria-valuenow={enemyHp} aria-valuemin={0} aria-valuemax={enemyMaxHp}
+              className="mt-1 h-2 overflow-hidden rounded-full bg-white/15">
+              <div className="ml-auto h-full bg-gradient-to-r from-red-400 to-red-700 transition-all duration-300"
+                style={{ width: `${enemyHpPercent}%` }} />
             </div>
           </div>
         </div>
 
-        {/* Phase Transition Cutscene Banner */}
+        <div className="duel-stage relative isolate overflow-hidden rounded-2xl border border-amber-300/30 bg-stone-900">
+          <React.Suspense fallback={<div className="grid h-full place-items-center text-xs text-amber-200">Đang mở lôi đài…</div>}>
+            <CombatStage3D
+              unitId={activeUnitId}
+              playerGender={profile.gender}
+              playerEquipment={profile.equipment}
+              enemy={initialEnemy}
+              encounterId={encounterId}
+              bossPhase={bossPhase}
+              isPhaseTransitioning={isPhaseTransitioning}
+              actionEvent={stageAction}
+              quality={quality}
+              paused={showBriefing}
+            />
+          </React.Suspense>
+          {damage && (
+            <div key={damage.seq} aria-hidden="true"
+              className={`duel-damage absolute top-[17%] font-black italic ${critical
+                ? 'duel-critical right-[12%] text-yellow-200'
+                : damage.type === 'enemy_attack' ? 'left-[20%] text-rose-200' : 'right-[20%] text-amber-100'}`}>
+              −{damage.damage}{critical && ' CRITICAL!'}
+            </div>
+          )}
+        </div>
+
         {isPhaseTransitioning && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 backdrop-blur-md animate-fadeIn">
-            <div className="text-center p-6 space-y-3">
-              <div className="text-red-500 text-sm font-extrabold animate-pulse">
-                Cảnh báo: Hắc khí bùng nổ!
-              </div>
-              <h3 className="text-2xl sm:text-4xl font-black text-red-400 font-wuxia drop-shadow-md">
-                "{initialEnemy.dialoguePhase2 || 'Khá khen tiểu bối! Hãy nếm thử Cuồng Nộ Ma Kiếm!'}"
+          <div role="status" className="duel-result grid place-items-center overflow-y-auto rounded-2xl border border-red-400/50 bg-red-950/65 p-4 text-center">
+            <div className="space-y-2">
+              <div className="font-extrabold text-red-300">Cảnh báo: Hắc khí bùng nổ!</div>
+              <h3 className="text-lg sm:text-2xl font-bold text-amber-100">
+                “{initialEnemy.dialoguePhase2 || 'Khá khen tiểu bối! Hãy nếm thử Cuồng Nộ Ma Kiếm!'}”
               </h3>
-              <p className="text-stone-300 text-sm italic">
-                Tiến vào Phase 2: Thời gian thi triển chiêu thức chỉ còn 8 giây!
-              </p>
+              <p className="text-stone-200 text-sm">Giai đoạn 2: Bạn có {BOSS_PHASE_TWO_SECONDS} giây cho mỗi lượt.</p>
             </div>
           </div>
         )}
 
         {/* Bottom Question & Interactive Mode Controls */}
         {!combatOutcome && !isPhaseTransitioning && (
-          <div className="bg-stone-900/95 border-t-2 border-amber-600/70 rounded-t-2xl p-3 sm:p-5 shadow-2xl flex flex-col gap-3">
+          <div ref={panel} aria-label="Câu hỏi" role="region" data-question={questionIdx}
+            className="duel-questions rounded-2xl border border-amber-600/40 bg-stone-900/95 p-3 shadow-2xl"
+            hidden={showBriefing}>
             {/* Timer Bar & Audio playback banner */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-1.5 text-xs text-amber-400 font-bold">
@@ -1106,13 +1061,14 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                         const sNum = idx + 1;
                         const isSelected = selectedEvidenceIndex === sNum;
                         return (
-                          <span
+                          <button
                             key={idx}
+                            aria-pressed={isSelected}
                             onClick={() => {
                               soundService.playClick();
                               setSelectedEvidenceIndex(sNum);
                             }}
-                            className={`p-1 rounded cursor-pointer transition ${
+                            className={`p-1 text-left rounded cursor-pointer transition ${
                               isSelected
                                 ? 'bg-purple-900/90 border border-purple-400 text-purple-200 font-bold'
                                 : 'hover:bg-stone-800/80 text-stone-300'
@@ -1120,7 +1076,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                           >
                             <b className="text-purple-400 mr-1">[{sNum}]</b>
                             {sent}
-                          </span>
+                          </button>
                         );
                       })
                     ) : (
@@ -1274,7 +1230,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                       )}
 
                       {/* Step 3 Word Unseal Puzzle (if activeStep has wordsToOrder) */}
-                      {activeStep.wordsToOrder && comboStepAvailWords && comboStepAvailWords.length > 0 ? (
+                      {activeStep.wordsToOrder && activeStep.wordsToOrder.length > 0 ? (
                         <div className="space-y-3">
                           {/* Assembled Sentence Area */}
                           <div className="min-h-[50px] p-3 rounded-xl bg-stone-900 border-2 border-dashed border-rose-500/50 flex flex-wrap gap-1.5 items-center">
@@ -1370,7 +1326,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
             {/* Turn Feedback & Next Button */}
             {isAnswered && turnResult && (
-              <div className="bg-stone-950 border border-stone-800 rounded-xl p-3 flex flex-col sm:flex-row items-center justify-between gap-2 animate-fadeIn">
+              <div ref={feedback} role="status" className="duel-feedback bg-stone-950 border border-stone-800 rounded-xl p-3 flex flex-col sm:flex-row items-center justify-between gap-2 animate-fadeIn">
                 <div className="text-xs text-stone-300 flex-1">
                   <span
                     className={`font-bold mr-2 ${
@@ -1409,8 +1365,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
         {/* Tactical Briefing Modal (Before Combat) */}
         {showBriefing && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn">
-            <div className="max-w-lg w-full bg-stone-900/95 border-2 border-amber-500/80 rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
+          <div className="duel-briefing absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 animate-fadeIn">
+            <div className="max-w-lg max-h-full overflow-y-auto overscroll-contain w-full bg-stone-900/95 border-2 border-amber-500/80 rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
               <div className="flex items-center justify-between border-b border-stone-800 pb-3">
                 <div className="flex items-center gap-2">
                   <span className={`text-xs font-bold px-2 py-0.5 rounded border ${modeBadge.color}`}>
@@ -1490,14 +1446,14 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
         {/* Victory Screen */}
         {combatOutcome === 'victory' && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn">
-            <div className="max-w-md w-full bg-stone-900/95 border-2 border-amber-500 rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center gap-4">
+          <div className="duel-result overflow-y-auto overscroll-contain animate-fadeIn">
+            <div className="mx-auto max-w-xl w-full bg-stone-900/95 border-2 border-amber-500 rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center gap-4">
               <div className="w-16 h-16 rounded-full bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center text-amber-300 shadow-wuxia-gold animate-wuxia-float">
                 <Award className="w-8 h-8" />
               </div>
 
               <div>
-                <h3 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-400 to-amber-600 font-wuxia">
+                <h3 className="text-xl sm:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-400 to-amber-600 font-wuxia">
                   Đại Thắng Quyết Đấu!
                 </h3>
                 <p className="text-xs text-stone-300 mt-1">
@@ -1541,8 +1497,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
         {/* Defeat Screen */}
         {combatOutcome === 'defeat' && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn">
-            <div className="max-w-md w-full bg-stone-900/95 border-2 border-red-700 rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center gap-4">
+          <div className="duel-result overflow-y-auto overscroll-contain animate-fadeIn">
+            <div className="mx-auto max-w-xl w-full bg-stone-900/95 border-2 border-red-700 rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center gap-4">
               <div className="w-16 h-16 rounded-full bg-red-950 border-2 border-red-500 flex items-center justify-center text-red-400">
                 <X className="w-8 h-8" />
               </div>
