@@ -6,8 +6,14 @@ import {
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Disposable, EnginePerformanceStats, QualityLevel } from '../types';
 import type { EngineLoop } from './EngineLoop';
+import { FrameBudget, type Pressure } from './FrameBudget';
 import { PostProcessing } from './PostProcessing';
 import { QualityManager, QUALITY_PRESETS } from './QualityManager';
+
+// Pass only the last stable tier between the start scene, world and arena.
+// A duel should not pay several full-cost frames to rediscover a slow GPU.
+// Nothing is persisted to the learner's profile or graphics settings.
+const recentBudget = new WeakMap<Document, { level: QualityLevel; pressure: Pressure }>();
 
 export interface RendererOptions {
   quality?: QualityLevel;
@@ -31,6 +37,7 @@ export class RendererManager implements Disposable {
   readonly canvas: HTMLCanvasElement;
   private readonly observer?: ResizeObserver;
   private readonly notice: HTMLDivElement;
+  private budget: FrameBudget;
   private post?: PostProcessing;
   private currentScene?: Scene;
   private loop?: EngineLoop;
@@ -43,8 +50,12 @@ export class RendererManager implements Disposable {
 
   constructor(private readonly parent: HTMLElement, private readonly options: RendererOptions = {}) {
     this.quality = new QualityManager(options.quality);
+    const recent = recentBudget.get(parent.ownerDocument);
+    this.budget = new FrameBudget(this.preset.level, recent?.level === this.preset.level ? recent.pressure : 0);
     this.renderer = new WebGLRenderer({
-      antialias: this.preset.antialias,
+      // MSAA on the default framebuffer cannot smooth the HDR scene; FXAA
+      // already does that before presentation. Keep MSAA on the direct vista.
+      antialias: this.preset.antialias && options.bloom === false && this.budget.pressure < 2,
       powerPreference: 'high-performance',
       alpha: options.alpha ?? false,
     });
@@ -85,6 +96,7 @@ export class RendererManager implements Disposable {
   }
 
   get preset() { return this.quality.preset; }
+  get adaptive(): boolean { return this.budget.pressure > 0; }
   get aspect(): number { return this.height ? this.width / this.height : 1; }
 
   bindLoop(loop: EngineLoop): void {
@@ -97,12 +109,28 @@ export class RendererManager implements Disposable {
     renderer.outputColorSpace = SRGBColorSpace;
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.shadowMap.enabled = this.preset.shadowsEnabled;
+    const effects = this.budget.pressure < 2;
+    const shadows = effects && this.preset.shadowsEnabled;
+    if (renderer.shadowMap.enabled !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      // The post chain may be unsupported. Also invalidate direct-to-canvas
+      // shader variants when a previously active shadow map is bypassed.
+      this.currentScene?.traverse(node => {
+        if (!shadows && node instanceof Light && node.shadow?.map) {
+          node.shadow.dispose();
+          node.shadow.map = node.shadow.mapPass = null;
+          node.shadow.needsUpdate = true;
+        }
+        if (!('material' in node)) return;
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) if (material instanceof Material) material.needsUpdate = true;
+      });
+    }
     renderer.shadowMap.type = PCFSoftShadowMap;
     renderer.shadowMap.needsUpdate = true;
     // Count the entire frame including shadows and post passes, not just the final quad.
     renderer.info.autoReset = false;
-    this.canBloom = this.preset.bloomEnabled && this.options.bloom !== false && !this.options.alpha &&
+    this.canBloom = effects && this.preset.bloomEnabled && this.options.bloom !== false && !this.options.alpha &&
       (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
     if (!this.canBloom) this.releasePost();
   }
@@ -111,6 +139,8 @@ export class RendererManager implements Disposable {
   setQuality(level: QualityLevel, persist = true): void {
     if (this.disposed) return;
     this.quality.setQuality(level, persist);
+    this.budget = new FrameBudget(level);
+    recentBudget.delete(this.parent.ownerDocument);
     if (this.contextLost) return;
     this.configure();
     this.resize();
@@ -131,12 +161,10 @@ export class RendererManager implements Disposable {
       return;
     }
     // Bound full-screen HDR storage on high-DPI monitors and tablet rotations.
-    const pixels = this.preset.level === 'high' ? 4_194_304 : 2_097_152;
-    const ratio = Math.min(
+    const ratio = this.budget.pixelRatio(width, height, Math.min(
       window.devicePixelRatio || 1, this.preset.maxPixelRatio, this.options.maxPixelRatio ?? Infinity,
-      Math.max(1, Math.sqrt(pixels / (width * height))),
       this.renderer.capabilities.maxTextureSize / Math.max(width, height),
-    );
+    ));
     if (this.width === width && this.height === height && this.renderer.getPixelRatio() === ratio) return;
     this.width = width;
     this.height = height;
@@ -148,6 +176,11 @@ export class RendererManager implements Disposable {
 
   render(scene: Scene, camera: Camera, dt = 0): void {
     if (this.disposed || this.contextLost || !this.width || !this.height) return;
+    if (this.budget.observe(dt)) {
+      recentBudget.set(this.parent.ownerDocument, { level: this.preset.level, pressure: this.budget.pressure });
+      this.configure();
+      this.resize();
+    }
     if (camera instanceof PerspectiveCamera && camera.aspect !== this.aspect) {
       camera.aspect = this.aspect;
       camera.updateProjectionMatrix();
@@ -162,7 +195,15 @@ export class RendererManager implements Disposable {
     } else {
       this.renderer.render(scene, camera);
     }
-    this.labelRenderer?.render(scene, camera);
+    if (this.labelRenderer) {
+      // WebGLRenderer already updated this exact scene, including every
+      // skinned bone. CSS2DRenderer must project it, not traverse it again
+      // to recompute world transforms for hundreds of unrelated meshes.
+      const auto = scene.matrixWorldAutoUpdate;
+      scene.matrixWorldAutoUpdate = false;
+      try { this.labelRenderer.render(scene, camera); }
+      finally { scene.matrixWorldAutoUpdate = auto; }
+    }
   }
 
   getStats(fps = this.loop?.fps ?? 0): EnginePerformanceStats {

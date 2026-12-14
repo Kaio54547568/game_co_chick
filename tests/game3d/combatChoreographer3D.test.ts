@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Group, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { getLevelConfig } from '../../src/game/levels/levelConfig';
 import { CombatArenaBuilder3D } from '../../src/game3d/combat/CombatArenaBuilder3D';
 import { CombatChoreographer3D, comboColor, durationOf } from '../../src/game3d/combat/CombatChoreographer3D';
 import { buildDuelEnemy } from '../../src/game3d/combat/CombatStageEngine3D';
+import { EngineLoop } from '../../src/game3d/core/EngineLoop';
+import { CombatTurnGate } from '../../src/services/combatTurnGate';
 import { QUALITY_PRESETS } from '../../src/game3d/core/QualityManager';
 import { Player3D } from '../../src/game3d/entities/Player3D';
 import type { Combat3DActionEvent, RigAnimationState } from '../../src/game3d/types';
@@ -158,5 +160,81 @@ describe('Lôi đài · visual timeline', () => {
     expect(mob.root.userData.encounterId).toBe(row.encounterId);
     expect(guardian.root.userData.bossKind).toBe('climax_elite');
     mob.dispose(); guardian.dispose();
+  });
+});
+
+describe('Turn resolution across the wall and simulation clocks', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    { frameMs: 125, strike: crit, outcome: 'victory' },
+    { frameMs: 200, strike: { ...crit, isCrit: false }, outcome: 'victory' },
+    { frameMs: 200, strike: { type: 'enemy_attack', damage: 7 }, outcome: 'defeat' },
+  ] as const)('draws contact before $outcome at $frameMs ms per frame', ({ frameMs, strike, outcome }) => {
+    vi.useFakeTimers();
+    const { duel, foe, hero, scene } = setup();
+    const gate = new CombatTurnGate();
+    const complete = vi.fn(() => duel.play({ type: outcome }));
+    const loop = new EngineLoop(dt => duel.update(dt), () => {
+      if (duel.attackConnected) {
+        expect(scene.getObjectByName('Nguyệt trảm')?.visible).toBe(true);
+        gate.presented(1);
+      }
+    });
+    loop.start();
+    expect(gate.claim()).toBe(true);
+    duel.play(strike);
+    gate.afterImpact(1, complete);
+    expect(gate.claim()).toBe(false); // second click / concurrent timeout
+    const frame = () => { vi.advanceTimersByTime(frameMs); loop.advance(frameMs / 1000); };
+    for (let i = 0; i < Math.ceil(600 / frameMs); i++) frame();
+    expect(duel.current).toBe(strike.type);
+    expect(complete).not.toHaveBeenCalled();
+    for (let i = 0; i < 14 && !duel.attackConnected; i++) frame();
+    expect(duel.attackConnected).toBe(true);
+    expect(complete).not.toHaveBeenCalled();
+    const target = outcome === 'victory' ? foe : hero;
+    expect(target.setAnimation.mock.calls.filter(([a]) => a === 'hit_react')).toHaveLength(1);
+    vi.advanceTimersByTime(160);
+    expect(duel.current).toBe(outcome);
+    vi.advanceTimersByTime(3000);
+    expect(complete).toHaveBeenCalledTimes(1);
+    loop.dispose();
+    duel.dispose();
+  });
+
+  it('preserves a normal hit beat, invalidates stale callbacks and never blocks fallback', () => {
+    vi.useFakeTimers();
+    const gate = new CombatTurnGate();
+    const first = vi.fn(), next = vi.fn(), fallback = vi.fn();
+    expect(gate.claim()).toBe(true);
+    gate.afterImpact(1, first);
+    gate.presented(1);
+    gate.reset();
+    expect(gate.claim()).toBe(true);
+    gate.afterImpact(2, next);
+    gate.presented(1); // old stage during context restoration
+    vi.advanceTimersByTime(599);
+    expect(first).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    gate.presented(2);
+    gate.presented(2);
+    vi.advanceTimersByTime(160);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(gate.claim()).toBe(false);
+    gate.reset();
+    gate.afterImpact(3, fallback);
+    vi.advanceTimersByTime(2200); // no GL frames at all
+    gate.presented(3);
+    vi.advanceTimersByTime(2200);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    gate.reset();
+    gate.afterImpact(4, next);
+    vi.advanceTimersByTime(320);
+    gate.presented(4);
+    vi.advanceTimersByTime(279);
+    expect(next).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(next).toHaveBeenCalledTimes(2);
   });
 });

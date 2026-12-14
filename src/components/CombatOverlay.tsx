@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   PlayerProfile,
   CombatEnemy,
@@ -14,6 +14,7 @@ import { UnitContentService } from '../services/unitContentService';
 import { soundService } from '../services/sound';
 import { speechService } from '../services/speechService';
 import { CombatEngine, CombatTurnResult, CombatTurnModifiers } from '../services/combatEngine';
+import { CombatTurnGate } from '../services/combatTurnGate';
 import { MasteryEngine } from '../services/masteryEngine';
 import { RemediationAdvisor } from '../data/progressionBalance';
 import {
@@ -80,7 +81,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   const activeUnitId = profile.selectedUnitId || 'g10-u01';
 
   // Load enemies customized for this active unit
-  const unitEnemies = useRef(UnitContentService.getUnitEnemies(activeUnitId)).current;
+  const [unitEnemies] = useState(() => UnitContentService.getUnitEnemies(activeUnitId));
 
   const [bossPhase, setBossPhase] = useState<number>(1);
   const [isPhaseTransitioning, setIsPhaseTransitioning] = useState<boolean>(false);
@@ -98,7 +99,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   const [playerHp, setPlayerHp] = useState<number>(profile.stats.hp);
 
   // Question pool from active unit, prioritizing the enemy's specific assigned combatMode
-  const allUnitQuestions = useRef(UnitContentService.getUnitCombatQuestions(activeUnitId)).current;
+  const [allUnitQuestions] = useState(() => UnitContentService.getUnitCombatQuestions(activeUnitId));
   const questionPool = useRef<CombatQuestion[]>([]);
 
   if (questionPool.current.length === 0) {
@@ -118,6 +119,9 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     }
   }
 
+  const [gate] = useState(() => new CombatTurnGate());
+  const [canAdvance, setCanAdvance] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [questionIdx, setQuestionIdx] = useState<number>(0);
   const currentQuestion: CombatQuestion =
     questionPool.current[questionIdx % questionPool.current.length] || allUnitQuestions[0];
@@ -157,8 +161,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
   // Mode 5: Hộ Tống Hội Thoại (Tactical Dialogue State)
   const [tacticalBuffNotice, setTacticalBuffNotice] = useState<string | null>(null);
-  const [damageMultiplier, setDamageMultiplier] = useState<number>(1.0);
-  const [enemyAttackMultiplier, setEnemyAttackMultiplier] = useState<number>(1.0);
 
   // Mode 6: Liên Hoàn Tam Chiêu (3-Phase Combo State)
   const [comboStepIndex, setComboStepIndex] = useState<number>(0);
@@ -181,10 +183,12 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     } else if (panel.current) {
       panel.current.scrollTop = 0;
     }
-  }, [turnResult, questionIdx, comboStepIndex]);
+  }, [turnResult, questionIdx, comboStepIndex, attempt]);
 
-  // Setup per-question mode state whenever currentQuestion changes
-  useEffect(() => {
+  // Advance/retry resets the question and clock together. Do not re-enable
+  // answering in the previous render, where a timeout may still read 0.
+  useLayoutEffect(() => {
+    setCanAdvance(false);
     setIsAnswered(false);
     setSelectedOption(null);
     setTurnResult(null);
@@ -205,44 +209,30 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
       setOrderedWords([]);
     }
 
-    // Stop any previous speech synthesis
-    speechService.stop();
     setIsAudioPlaying(false);
-
-    // Audio setup for Mode 3
-    if (currentMode === 'listening_pursuit') {
-      setReplaysLeft(currentQuestion.maxReplays || 3);
-      // Auto-play initial listening clip (courtesy play, doesn't deduct replay)
-      if (currentQuestion.listeningScript) {
-        setTimeout(() => {
-          handlePlayAudio(currentQuestion.listeningScript!, false);
-        }, 500);
-      }
+    setReplaysLeft(currentQuestion.maxReplays || 3);
+    const first = currentQuestion.comboSteps?.[0];
+    if (first?.wordsToOrder) {
+      setComboStepAvailWords([...first.wordsToOrder].sort(() => Math.random() - 0.5));
+      setComboStepOrderedWords([]);
     }
+    return () => gate.reset();
+  }, [questionIdx, bossPhase, attempt, gate]);
 
-    // Combo steps setup for Mode 6
-    if (currentMode === 'triple_combo' && currentQuestion.comboSteps?.[0]) {
-      setComboStepIndex(0);
-      setReplaysLeft(3);
-      const s1 = currentQuestion.comboSteps[0];
-      if (s1.wordsToOrder) {
-        setComboStepAvailWords([...s1.wordsToOrder].sort(() => Math.random() - 0.5));
-        setComboStepOrderedWords([]);
-      }
-      if (s1.stepType === 'listen' && s1.listeningScript) {
-        setTimeout(() => {
-          handlePlayAudio(s1.listeningScript!, false);
-        }, 500);
-      }
-    }
-  }, [questionIdx, bossPhase]);
-
-  // Cleanup speech synthesis on component unmount
+  // Cancel delayed speech on fast answers, retries and unmount. A briefing
+  // must not consume the free listen or let it spill into the next question.
   useEffect(() => {
+    if (showBriefing || isAnswered || combatOutcome || isPhaseTransitioning) return;
+    const step = currentQuestion.comboSteps?.[comboStepIndex];
+    const script = currentMode === 'listening_pursuit'
+      ? currentQuestion.listeningScript : step?.stepType === 'listen' ? step.listeningScript : undefined;
+    if (!script) return;
+    const timer = setTimeout(() => handlePlayAudio(script, false), 500);
     return () => {
+      clearTimeout(timer);
       speechService.stop();
     };
-  }, []);
+  }, [showBriefing, isAnswered, combatOutcome, isPhaseTransitioning, questionIdx, attempt, comboStepIndex]);
 
   // Audio Playback handler (Web Speech API via speechService)
   const handlePlayAudio = (text: string, isReplay: boolean = true) => {
@@ -343,7 +333,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     const cleanTarget = currentQuestion.correctAnswer.replace(/[.,!?]/g, '').trim().toLowerCase();
     const isCorrect = cleanFormed === cleanTarget;
 
-    setSelectedOption(formedSentence);
     processAnswerResult(isCorrect, responseTimeSec, formedSentence);
   };
 
@@ -375,29 +364,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     if (isAnswered || combatOutcome || isPhaseTransitioning) return;
     const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
 
-    setSelectedOption(choice.text);
-    setTacticalBuffNotice(choice.buffDescription);
-
-    let dMult = 1.0;
-    let eMult = 1.0;
-
-    if (choice.buffEffect === 'shield') {
-      const newHp = Math.min(profile.stats.maxHp, playerHp + choice.buffValue);
-      setPlayerHp(newHp);
-      onSyncHp(newHp);
-    } else if (choice.buffEffect === 'atk_boost') {
-      dMult = 1.5;
-      setDamageMultiplier(1.5);
-    } else if (choice.buffEffect === 'weaken') {
-      eMult = 0.8;
-      setEnemyAttackMultiplier(0.8);
-    }
-
-    const isCorrect = choice.isOptimal !== false;
-    processAnswerResult(isCorrect, responseTimeSec, choice.text, {
-      damageMultiplier: dMult,
-      enemyAttackMultiplier: eMult,
-    }, choice.buffEffect);
+    processAnswerResult(choice.isOptimal !== false, responseTimeSec, choice.text, choice);
   };
 
   // --- MODE 6: Liên Hoàn Tam Chiêu Handler ---
@@ -413,7 +380,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
         speechService.stop();
         setIsAudioPlaying(false);
         setShowTranscript(false);
-        setComboStepIndex((prev) => prev + 1);
+        setComboStepIndex(comboStepIndex + 1);
         const nextStep = steps[comboStepIndex + 1];
         if (nextStep.wordsToOrder) {
           setComboStepAvailWords([...nextStep.wordsToOrder].sort(() => Math.random() - 0.5));
@@ -421,9 +388,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
         }
         if (nextStep.stepType === 'listen' && nextStep.listeningScript) {
           setReplaysLeft(3);
-          setTimeout(() => {
-            handlePlayAudio(nextStep.listeningScript!, false);
-          }, 400);
         }
       } else {
         // Hoàn thành cả 3 chiêu!
@@ -489,12 +453,9 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   const handleSelectOption = (opt: string) => {
     if (isAnswered || combatOutcome || isPhaseTransitioning) return;
     const responseTimeSec = Math.max(0.2, (Date.now() - startTime) / 1000);
-    setSelectedOption(opt);
 
     const isCorrect = opt === currentQuestion.correctAnswer;
-    processAnswerResult(isCorrect, responseTimeSec, opt, {
-      hintUsed: isHintUsed,
-    });
+    processAnswerResult(isCorrect, responseTimeSec, opt);
   };
 
   // Core Combat Processing
@@ -502,19 +463,31 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     isCorrect: boolean,
     responseTimeSec: number,
     selected: string | null,
-    extraMods?: CombatTurnModifiers,
-    buff?: DialogueTacticalChoice['buffEffect']
+    choice?: DialogueTacticalChoice
   ) => {
+    if (showBriefing || combatOutcome || isPhaseTransitioning || isAnswered || !gate.claim()) return;
     setIsAnswered(true);
+    setIsAudioPlaying(false);
+    setSelectedOption(selected);
+    const seq = ++stageSeq.current;
+    const buff = choice?.buffEffect;
+    if (choice) {
+      setTacticalBuffNotice(choice.buffDescription);
+      if (buff === 'shield') {
+        const hp = Math.min(profile.stats.maxHp, playerHp + choice.buffValue);
+        setPlayerHp(hp);
+        onSyncHp(hp);
+      }
+    }
 
     if (onAnswerKnowledge && currentQuestion.knowledgeItemIds) {
       onAnswerKnowledge(currentQuestion.knowledgeItemIds, isCorrect, responseTimeSec);
     }
 
     const mods: CombatTurnModifiers = {
-      hintUsed: isHintUsed || extraMods?.hintUsed,
-      damageMultiplier: extraMods?.damageMultiplier ?? damageMultiplier,
-      enemyAttackMultiplier: extraMods?.enemyAttackMultiplier ?? enemyAttackMultiplier,
+      hintUsed: isHintUsed,
+      damageMultiplier: buff === 'atk_boost' ? 1.5 : 1,
+      enemyAttackMultiplier: buff === 'weaken' ? 0.8 : 1,
     };
 
     const result = CombatEngine.processTurn(
@@ -551,22 +524,23 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
       });
       setEnemyHp(nextEnemyHp);
       setStageAction({
-        seq: ++stageSeq.current, type: 'player_attack', isCrit: result.isCritical,
+        seq, type: 'player_attack', isCrit: result.isCritical,
         combo: result.comboCount, damage: applied, buff,
       });
 
-      if (nextEnemyHp <= 0) {
-        if (isBoss && bossPhase === 1) {
-          handleBossPhaseTransition();
-          return;
-        } else {
-          setTimeout(() => {
-            soundService.playVictory();
-            setStageAction({ seq: ++stageSeq.current, type: 'victory' });
-            setCombatOutcome('victory');
-          }, 600);
-          return;
-        }
+      if (nextEnemyHp > 0) {
+        gate.afterImpact(seq, () => setCanAdvance(true));
+      } else if (isBoss && bossPhase === 1) {
+        // The phase banner queues the storm on the same visual timeline.
+        setIsPhaseTransitioning(true);
+        soundService.playGong();
+        gate.afterImpact(seq, () => gate.delay(1800, startSecondPhase));
+      } else {
+        gate.afterImpact(seq, () => {
+          setStageAction({ seq: ++stageSeq.current, type: 'victory' });
+          setCombatOutcome('victory');
+          soundService.playVictory();
+        });
       }
     } else {
       setTurnResult(result);
@@ -576,91 +550,35 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
       onPlayerTakeDamage(result.damageToPlayer);
 
       setStageAction({
-        seq: ++stageSeq.current, type: 'enemy_attack', damage: result.damageToPlayer, buff,
+        seq, type: 'enemy_attack', damage: result.damageToPlayer, buff,
       });
 
-      if (nextPlayerHp <= 0) {
-        setTimeout(() => {
+      gate.afterImpact(seq, () => {
+        if (nextPlayerHp > 0) {
+          setCanAdvance(true);
+        } else {
           setStageAction({ seq: ++stageSeq.current, type: 'defeat' });
           setCombatOutcome('defeat');
-        }, 600);
-        return;
-      }
+        }
+      });
     }
   };
 
-  // Boss Phase Transition
-  const handleBossPhaseTransition = () => {
-    setIsPhaseTransitioning(true);
-    soundService.playGong();
-
-    setTimeout(() => {
-      setBossPhase(2);
-      setEnemyMaxHp(initialEnemy.maxHp + 80);
-      setEnemyHp(initialEnemy.maxHp + 80);
-      setQuestionIdx((prev) => prev + 1);
-      setIsPhaseTransitioning(false);
-      setIsAnswered(false);
-      setSelectedOption(null);
-      setTurnResult(null);
-      setTimeLeft(8);
-      setStartTime(Date.now());
-      soundService.playCritical();
-    }, 2400);
+  const startSecondPhase = () => {
+    setBossPhase(2);
+    setEnemyMaxHp(initialEnemy.maxHp + 80);
+    setEnemyHp(initialEnemy.maxHp + 80);
+    setQuestionIdx((prev) => prev + 1);
+    setIsPhaseTransitioning(false);
+    soundService.playCritical();
   };
 
   const handleNextQuestion = () => {
-    setIsAnswered(false);
-    setSelectedOption(null);
-    setTurnResult(null);
-    setDamageMultiplier(1.0);
-    setEnemyAttackMultiplier(1.0);
-
-    const nextIdx = questionIdx + 1;
-    setQuestionIdx(nextIdx);
+    if (canAdvance) setQuestionIdx(questionIdx + 1);
   };
 
   const handleRetryCurrentQuestion = () => {
-    setIsAnswered(false);
-    setSelectedOption(null);
-    setTurnResult(null);
-    setDeceptionError(null);
-    setTacticalBuffNotice(null);
-    setIsHintUsed(false);
-    setShowHintText(false);
-    setShowTranscript(false);
-    setSelectedEvidenceIndex(null);
-    setComboStepIndex(0);
-    setTimeLeft(questionTimeLimit);
-    setStartTime(Date.now());
-
-    if (currentMode === 'unseal' && currentQuestion.wordsToOrder) {
-      setAvailableWords([...currentQuestion.wordsToOrder].sort(() => Math.random() - 0.5));
-      setOrderedWords([]);
-    }
-
-    if (currentMode === 'listening_pursuit') {
-      setReplaysLeft(currentQuestion.maxReplays || 3);
-      if (currentQuestion.listeningScript) {
-        setTimeout(() => {
-          handlePlayAudio(currentQuestion.listeningScript!, false);
-        }, 300);
-      }
-    }
-
-    if (currentMode === 'triple_combo' && currentQuestion.comboSteps?.[0]) {
-      setReplaysLeft(3);
-      const s1 = currentQuestion.comboSteps[0];
-      if (s1.wordsToOrder) {
-        setComboStepAvailWords([...s1.wordsToOrder].sort(() => Math.random() - 0.5));
-        setComboStepOrderedWords([]);
-      }
-      if (s1.stepType === 'listen' && s1.listeningScript) {
-        setTimeout(() => {
-          handlePlayAudio(s1.listeningScript!, false);
-        }, 300);
-      }
-    }
+    if (canAdvance) setAttempt(attempt + 1);
   };
 
   const handleClaimVictory = () => {
@@ -678,15 +596,13 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     onSyncHp(profile.stats.maxHp);
     setPlayerHp(profile.stats.maxHp);
     setEnemyHp(initialEnemy.hp);
+    setEnemyMaxHp(initialEnemy.maxHp);
     setBossPhase(1);
     setQuestionIdx(0);
     setCombatOutcome(null);
-    setIsAnswered(false);
-    setSelectedOption(null);
-    setTurnResult(null);
     setCombo(0);
-    setTimeLeft(questionTimeLimit);
-    setStartTime(Date.now());
+    // Retry is a fresh attempt even if defeated on the first question.
+    setAttempt(attempt + 1);
   };
 
   const enemyHpPercent = Math.min(100, Math.max(0, (enemyHp / enemyMaxHp) * 100));
@@ -757,7 +673,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
           <button
             onClick={handleRetreat}
             aria-label="Rút lui"
-            disabled={showBriefing || !!combatOutcome || isPhaseTransitioning}
+            disabled={showBriefing || !!combatOutcome || isPhaseTransitioning || (isAnswered && !canAdvance)}
             className="grid size-10 shrink-0 place-items-center disabled:invisible p-1 rounded bg-stone-900/80 hover:bg-stone-800 text-stone-400 hover:text-stone-100 transition"
           >
             <X className="w-5 h-5" />
@@ -800,6 +716,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
               bossPhase={bossPhase}
               isPhaseTransitioning={isPhaseTransitioning}
               actionEvent={stageAction}
+              onContactFrame={gate.presented}
               quality={quality}
               paused={showBriefing}
             />
@@ -827,7 +744,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
         )}
 
         {/* Bottom Question & Interactive Mode Controls */}
-        {!combatOutcome && !isPhaseTransitioning && (
+        {!showBriefing && !combatOutcome && !isPhaseTransitioning && (
           <div ref={panel} aria-label="Câu hỏi" role="region" data-question={questionIdx}
             className="duel-questions rounded-2xl border border-amber-600/40 bg-stone-900/95 p-3 shadow-2xl"
             hidden={showBriefing}>
@@ -933,6 +850,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                 {/* Hint Toggle Button & Warning */}
                 <div className="flex items-center justify-between">
                   <button
+                    disabled={isAnswered}
                     onClick={() => {
                       soundService.playClick();
                       setShowHintText(!showHintText);
@@ -985,7 +903,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                 <div className="flex items-center justify-between p-3 rounded-xl bg-stone-950 border border-cyan-500/40">
                   <div className="flex items-center gap-3">
                     <button
-                      disabled={replaysLeft <= 0 || isAudioPlaying}
+                      disabled={isAnswered || replaysLeft <= 0 || isAudioPlaying}
                       onClick={() =>
                         handlePlayAudio(
                           currentQuestion.listeningScript || currentQuestion.prompt,
@@ -1064,6 +982,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                           <button
                             key={idx}
                             aria-pressed={isSelected}
+                            disabled={isAnswered}
                             onClick={() => {
                               soundService.playClick();
                               setSelectedEvidenceIndex(sNum);
@@ -1120,7 +1039,11 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                   onClick={handleSubmitDeception}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 text-stone-100 font-bold text-xs shadow transition disabled:opacity-50"
                 >
-                  Phá Khiên Ảo Ảnh (Xác Nhận Cả Đáp Án & Dẫn Chứng) 🗡️
+                  {selectedOption && selectedEvidenceIndex === null
+                    ? 'Chọn thêm câu dẫn chứng trong đoạn văn để phá khiên'
+                    : !selectedOption && selectedEvidenceIndex !== null
+                    ? 'Chọn thêm đáp án để phá khiên'
+                    : 'Phá Khiên Ảo Ảnh (Xác Nhận Cả Đáp Án & Dẫn Chứng) 🗡️'}
                 </button>
               </div>
             )}
@@ -1173,6 +1096,13 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                   ))}
                 </div>
 
+                {!isAnswered && (
+                  <p role="status" className="text-xs text-amber-200">
+                    {comboStepIndex > 0 && `Đúng ${comboStepIndex}/${currentQuestion.comboSteps.length} bước. `}
+                    Hoàn thành cả {currentQuestion.comboSteps.length} bước để tung chiêu.
+                  </p>
+                )}
+
                 {/* Active Step Question */}
                 {(() => {
                   const activeStep = currentQuestion.comboSteps[comboStepIndex];
@@ -1186,7 +1116,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                         <div className="p-3 rounded-xl bg-stone-950 border border-rose-500/40 flex flex-col sm:flex-row items-center justify-between gap-2.5">
                           <div className="flex items-center gap-3 w-full sm:w-auto">
                             <button
-                              disabled={replaysLeft <= 0 || isAudioPlaying}
+                              disabled={isAnswered || replaysLeft <= 0 || isAudioPlaying}
                               onClick={() =>
                                 handlePlayAudio(
                                   activeStep.listeningScript || activeStep.prompt,
@@ -1340,24 +1270,28 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 self-end sm:self-center">
-                  {!turnResult.isCorrect && (
-                    <button
-                      onClick={handleRetryCurrentQuestion}
-                      className="px-4 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-amber-300 border border-amber-600/40 font-bold text-xs shadow whitespace-nowrap active:scale-95 transition flex items-center gap-1.5"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Luyện Lại Chiêu Này</span>
-                    </button>
-                  )}
+                {enemyHp > 0 && playerHp > 0 && (
+                  <div className="flex items-center gap-2 self-end sm:self-center">
+                    {!turnResult.isCorrect && (
+                      <button
+                        disabled={!canAdvance}
+                        onClick={handleRetryCurrentQuestion}
+                        className="disabled:opacity-50 px-4 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-amber-300 border border-amber-600/40 font-bold text-xs shadow whitespace-nowrap active:scale-95 transition flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Luyện Lại Chiêu Này</span>
+                      </button>
+                    )}
 
-                  <button
-                    onClick={handleNextQuestion}
-                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-yellow-600 hover:from-amber-500 text-stone-950 font-bold text-xs shadow whitespace-nowrap active:scale-95 transition"
-                  >
-                    Kiếm Chiêu Tiếp Theo &gt;
-                  </button>
-                </div>
+                    <button
+                      disabled={!canAdvance}
+                      onClick={handleNextQuestion}
+                      className="disabled:opacity-50 px-5 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-yellow-600 hover:from-amber-500 text-stone-950 font-bold text-xs shadow whitespace-nowrap active:scale-95 transition"
+                    >
+                      Kiếm Chiêu Tiếp Theo &gt;
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

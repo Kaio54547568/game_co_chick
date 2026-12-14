@@ -153,6 +153,9 @@ export class CombatChoreographer3D implements Disposable {
   }
 
   get current() { return this.action?.type ?? null; }
+  get attackConnected() {
+    return this.hit && (this.current === 'player_attack' || this.current === 'enemy_attack');
+  }
   get elapsed() { return this.t; }
   get phase() { return this.transformed ? 2 : 1; }
   setQuality(quality: QualityPresetConfig) { this.dust.setQuality(quality); }

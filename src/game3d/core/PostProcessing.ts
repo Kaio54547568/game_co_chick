@@ -44,6 +44,11 @@ export class PostProcessing implements Disposable {
     const { x, y } = renderer.getDrawingBufferSize(new Vector2());
     // Actual pixels avoid fractional render target sizes on e.g. DPR 1.25.
     this.composer.setSize(x, y);
+    // The five-level glow pyramid only needs low frequencies. Keep silhouettes,
+    // shading and FXAA at the original size, but bound the bloom-only targets
+    // even on high-DPI displays. r170 halves this input once per mip level.
+    const scale = Math.min(.8, Math.sqrt(460_800 / (x * y)));
+    this.bloom.setSize(Math.max(32, Math.round(x * scale)), Math.max(32, Math.round(y * scale)));
     this.fxaa.enabled = renderer.getPixelRatio() < 1.25;
     this.fxaa.uniforms.resolution.value.set(1 / x, 1 / y);
   }

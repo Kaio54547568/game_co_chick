@@ -6,6 +6,7 @@ import { CombatStageEngine3D, type CombatStageOptions } from '../game3d/combat/C
 export type CombatStageAction = DuelAction & { seq: number };
 export interface CombatStage3DProps extends CombatStageOptions {
   actionEvent: CombatStageAction | null;
+  onContactFrame?: (seq: number) => void;
   isPhaseTransitioning: boolean;
   className?: string;
 }
@@ -73,12 +74,17 @@ export function CombatStage3D(props: CombatStage3DProps) {
     if (paused) stage.pause();
     else stage.resume();
     if (actionEvent && actionEvent.seq > sequence.current) {
-      stage.play(actionEvent);
+      stage.play(actionEvent, () => props.onContactFrame?.(actionEvent.seq));
       sequence.current = actionEvent.seq;
     }
     if (isPhaseTransitioning) stage.choreography.queuePhase2();
     else if (bossPhase !== stage.choreography.phase) stage.choreography.setPhase(bossPhase);
   }, [unitId, enemy.id, encounterId, actionEvent, bossPhase, isPhaseTransitioning, paused, playerGender, playerEquipment, quality]);
+
+  useEffect(() => {
+    // The painted fallback uses the visible DOM hit indicator, not a GL frame.
+    if (fallback && actionEvent) props.onContactFrame?.(actionEvent.seq);
+  }, [fallback, actionEvent, props.onContactFrame]);
 
   return (
     <div aria-hidden="true" data-combat-stage={fallback ? 'painted' : '3d'}

@@ -46,7 +46,7 @@ function performanceBadge(parent: HTMLElement) {
   badge.setAttribute('aria-hidden', 'true');
   badge.style.cssText = 'position:absolute;top:max(7px,env(safe-area-inset-top));left:50%;' +
     'transform:translateX(-50%);background:#081d23df;color:#b5ffe5;border:1px solid #54cfae5c;' +
-    'border-radius:8px;padding:4px 8px;font:11px/1.4 monospace;white-space:nowrap;pointer-events:none;z-index:3';
+    'border-radius:8px;padding:4px 8px;font:11px/1.4 monospace;white-space:pre;pointer-events:none;z-index:3';
   parent.appendChild(badge);
   return badge;
 }
@@ -328,7 +328,11 @@ export class WorldEngine3D implements Game3DHandle {
       if (this.fpsBadge && !this.fpsBadge.hidden && this.loop.elapsed - this.lastStats >= .25) {
         this.lastStats = this.loop.elapsed;
         const { fps, drawCalls, triangles } = this.getStats();
-        this.fpsBadge.textContent = fps + ' FPS · ' + drawCalls + ' lượt vẽ · ' + triangles + ' tam giác';
+        // The mobile minimap shares this row: keep the badge out of its way.
+        const summary = fps + ' FPS' + (this.view.adaptive ? ' · Tự chỉnh' : '');
+        this.fpsBadge.textContent = this.width < 960
+          ? summary + '\n' + drawCalls + ' lượt vẽ · ' + triangles + ' △'
+          : summary + ' · ' + drawCalls + ' lượt vẽ · ' + triangles + ' tam giác';
       }
       if (import.meta.env.DEV && this.qa) eventBus.emit('world3DFrame', this.getStats());
     } catch (error) { this.fail(error); }

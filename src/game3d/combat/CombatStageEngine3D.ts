@@ -93,7 +93,11 @@ export class CombatStageEngine3D implements Disposable {
 
   get canvas() { return this.view.canvas; }
   getStats() { return this.view.getStats(); }
-  play(action: DuelAction) { this.choreography.play(action); }
+  private onContactFrame?: () => void;
+  play(action: DuelAction, onContactFrame?: () => void) {
+    this.onContactFrame = onContactFrame;
+    this.choreography.play(action);
+  }
   pause() { this.loop.pause(); }
   resume() { this.loop.resume(); }
 
@@ -118,6 +122,11 @@ export class CombatStageEngine3D implements Disposable {
 
   private render(dt: number) {
     this.view.render(this.scene, this.camera, dt);
+    if (this.onContactFrame && this.choreography.attackConnected) {
+      const presented = this.onContactFrame;
+      this.onContactFrame = undefined;
+      presented();
+    }
     // Stable markers for the headless QA suite; no per-frame React state.
     const data = this.canvas.dataset, action = this.choreography.current ?? 'idle';
     const phase = String(this.choreography.phase);
