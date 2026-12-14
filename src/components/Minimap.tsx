@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 
 type PlayerPosition = { x: number; y: number; yaw?: number };
+const compact = '(pointer: coarse), (max-width: 767px), (max-height: 570px)';
 
 interface MinimapProps {
   blocked?: boolean;
@@ -30,12 +31,26 @@ export const Minimap: React.FC<MinimapProps> = ({
   onOpenQuestModal,
 }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [isCollapsed, setIsCollapsed] = useState<boolean>(() => typeof window !== 'undefined' && (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768));
+  const [isCollapsed, setIsCollapsed] = useState(() => typeof window !== 'undefined' && window.matchMedia(compact).matches);
   const [playerPos, setPlayerPos] = useState<PlayerPosition>({ x: 450, y: 560, yaw: 0 });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const currentUnitId = profile.selectedUnitId || 'g10-u01';
   const levelConfig = getLevelConfig(currentUnitId);
+
+  // Don't leave an expanded desktop map over the action bar after resizing.
+  // Listen only for breakpoint transitions, not every resize frame.
+  useEffect(() => {
+    const media = window.matchMedia(compact);
+    const collapseIfSmall = () => {
+      if (media.matches) {
+        setIsCollapsed(true);
+        setIsExpanded(false);
+      }
+    };
+    media.addEventListener('change', collapseIfSmall);
+    return () => media.removeEventListener('change', collapseIfSmall);
+  }, []);
 
   useEffect(() => {
     if (isCollapsed) return;

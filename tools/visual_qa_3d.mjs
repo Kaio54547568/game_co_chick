@@ -4,7 +4,7 @@
  * npx playwright install chromium; node tools/visual_qa_3d.mjs
  * QA_CHROMIUM=/path/to/chrome QA_SOFTWARE=1 selects SwiftShader (not a GPU benchmark).
  * QA_OUT=/path/out, QA_OFFLINE=0 (opt into external fonts/TTS), QA_ONLY=telemetry or
- * QA_ONLY=shots,combat,mobile,dist are useful for diagnosis, not full sign-off.
+ * QA_ONLY=order (sentence regression), QA_ONLY=shots,combat,mobile,dist are useful for diagnosis, not full sign-off.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -16,7 +16,7 @@ const { chromium } = createRequire(import.meta.url)('playwright-core');
 const { PNG } = createRequire(import.meta.url)('pngjs');
 const out = path.resolve(process.env.QA_OUT || 'tools/qa_3d_screenshots');
 const selected = process.env.QA_ONLY?.split(',');
-assert(!selected || selected.every(item=>['telemetry','shots','combat','mobile','dist'].includes(item)), 'Unknown QA_ONLY section');
+assert(!selected || selected.every(item=>['telemetry','shots','combat','mobile','dist','order'].includes(item)), 'Unknown QA_ONLY section');
 const run = part => !selected || selected.includes(part);
 const software = process.env.QA_SOFTWARE === '1';
 const offline = process.env.QA_OFFLINE !== '0';
@@ -367,6 +367,24 @@ async function enterDuel(mode, x, y) {
   await page.locator('.duel-questions').waitFor();
   return question;
 }
+async function orderTiles({correctAnswer}) {
+  const board = page.locator('[data-order-mode]');
+  const remaining = board.getByRole('group',{name:'Mảnh còn lại'}).getByRole('button');
+  const target = await page.evaluate(async raw => {
+    const {orderLesson} = await import('/src/services/sentenceOrder.ts');
+    return orderLesson(raw).target;
+  }, correctAnswer);
+  // Match the visible tiles, whether this round is by phrase or by word.
+  // Never address React state or depend on one unique button per spelling.
+  let rest = target;
+  while (rest) {
+    const available = await remaining.allTextContents();
+    const i = available.findIndex(tile => rest === tile || rest.startsWith(tile+' '));
+    assert(i !== -1, 'Missing tile for: '+rest);
+    await remaining.nth(i).evaluate(b=>b.click());
+    rest = rest.slice(available[i].length).trimStart();
+  }
+}
 async function answer(q) {
   // Resolve through the actual question controls, not private component
   // state or the game's victory bus. Handles duplicate sentence tokens.
@@ -375,24 +393,15 @@ async function answer(q) {
     if(b.disabled) throw Error('Disabled answer: '+b.innerText);
     b.click();
   });
-  const tiles = async ({correctAnswer, wordsToOrder}) => {
-    const plain = word => word.toLowerCase().replace(/[.,!?]/g,'');
-    const available = wordsToOrder.slice();
-    for(const word of correctAnswer.trim().split(/\s+/)) {
-      const i=available.findIndex(w=>plain(w)===plain(word));
-      assert(i!==-1, 'Missing word tile: '+word);
-      await click(available.splice(i,1)[0]);
-    }
-  };
   switch(q.combatMode) {
     case 'triple_combo':
       await click(q.comboSteps[0].correctAnswer);
       await click(q.comboSteps[1].correctAnswer);
-      await tiles(q.comboSteps[2]);
+      await orderTiles(q.comboSteps[2]);
       await click('Xuất Chiêu Phá Trận',false);
       break;
     case 'unseal':
-      await tiles(q);
+      await orderTiles(q);
       await click('Xuất Chiêu Phá Ấn',false);
       break;
     case 'deception_pierce':
@@ -471,6 +480,117 @@ async function combat() {
   assert(before.completedPropIds.every(id=>after.unitStates[before.selectedUnitId].completedPropIds.includes(id)));
   report.bossReload={ before:before.unitProgress, after:after.unitProgress, preserved:true };
 }
+// Optional targeted regression (QA_ONLY=order). Exercise the real world,
+// components and saves; no dispatch of internal mastery or victory events.
+async function ordering() {
+  await fresh(phone); await start(); await resume('g10-u01',34,'female','low');
+  const board=page.locator('[data-order-mode]');
+  const bank=board.getByRole('group',{name:'Mảnh còn lại'}).getByRole('button');
+  const chosen=board.getByRole('group',{name:'Câu bạn xếp'}).getByRole('button');
+  const button=(name)=>page.getByRole('button',{name,exact:true});
+  const stored=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),saveKey);
+  const checkBoard=async mode=>{
+    await board.waitFor();
+    assert.equal(await board.getAttribute('data-order-mode'),mode);
+    assert(await board.evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      return rect.left>=0 && rect.right<=window.innerWidth && el.scrollWidth<=el.clientWidth+1 &&
+        [...el.querySelectorAll('button')].every(b=>b.getBoundingClientRect().height>=40);
+    }),'Ordering controls overflow or are too small');
+  };
+  const answerWrong=async submit=>{
+    // A fresh bank is never the solution. Submit exactly once, even on two clicks.
+    const count=await bank.count();
+    assert(count>=3);
+    for(let i=0;i<count;i++) await bank.first().evaluate(b=>b.click());
+    await button(submit).evaluate(b=>{if(b.disabled) throw Error('Incomplete'); b.click(); b.click();});
+    await page.locator('summary').filter({hasText:'Xem câu mẫu'}).waitFor();
+    assert.equal(await page.locator('details[open]').count(),0);
+  };
+  const q=await enterDuel('unseal',2450,1145);
+  const kid=q.knowledgeItemIds[0];
+  await checkBoard('phrases');
+  const initial=await bank.allTextContents();
+  await bank.first().tap();
+  assert.equal(await chosen.count(),1);
+  assert(await button('Xuất Chiêu Phá Ấn').isDisabled());
+  await button('Hoàn tác').tap();
+  assert.deepEqual(await bank.allTextContents(),initial);
+  await button('Từng từ').tap(); await checkBoard('words');
+  await button('Theo cụm').tap();
+  await button('Gợi ý').tap();
+  assert(!(await board.innerText()).includes(q.correctAnswer));
+  await snap('order_mobile_hint',stage);
+  await answerWrong('Xuất Chiêu Phá Ấn');
+  await button('Luyện Lại Chiêu Này').tap();
+  await checkBoard('phrases');
+  assert.equal(await chosen.count(),0);
+  assert.equal((await stored()).knowledgeMastery[kid].timesIncorrect,1);
+  report.victories=[];
+  await answer(q); await claim('unseal'); await frames();
+  assert.equal((await stored()).knowledgeMastery[kid].timesCorrect,1);
+  note('order: undo, hint, wrong, retry and victory OK');
+
+  await warp(1910,560);
+  await page.keyboard.press('e');
+  await button('Bài tập').tap();
+  await checkBoard('phrases');
+  await answerWrong('Kiểm tra câu');
+  assert(await button('Kiểm tra câu').isDisabled());
+  await button('Xếp lại').tap();
+  const npc=await page.evaluate(async()=>{
+    const {GuardianService}=await import('/src/services/guardianService.ts');
+    return GuardianService.getGuardianQuestData('ho_phap_dang_tran_ha','g10-u01').exercise;
+  });
+  await orderTiles(npc);
+  await button('Kiểm tra câu').tap();
+  await button('Báo Công & Thu Nhận Phần Thưởng').tap();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).guardianQuestStates?.['g10-u01']?.ho_phap_dang_tran_ha==='rewarded',saveKey);
+  const saved=await stored();
+  const mastery=saved.knowledgeMastery[npc.knowledgeItemIds[0]];
+  assert.equal(mastery.timesIncorrect,1);
+  assert.equal(mastery.timesCorrect,1);
+  await button('Ôn Luyện Lại (Không Cần Đánh Quái)').tap();
+  await checkBoard('words');
+  assert.equal(await chosen.count(),0);
+  await orderTiles(npc); await button('Kiểm tra câu').tap();
+  await page.getByText('Tuyệt chiêu chuẩn xác!',{exact:true}).waitFor();
+  assert.equal(await button('Báo Công & Thu Nhận Phần Thưởng').count(),0);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'Chơi tiếp',exact:true}).click();
+  await page.locator(world).waitFor();
+  const reloaded=await stored();
+  assert.equal(reloaded.stats.xp,saved.stats.xp);
+  assert.equal(reloaded.knowledgeMastery[npc.knowledgeItemIds[0]].timesCorrect,2);
+  assert.equal(reloaded.guardianQuestStates['g10-u01'].ho_phap_dang_tran_ha,'rewarded');
+  note('order: NPC reward, practice, mastery and save reload OK');
+
+  await page.setViewportSize({width:320,height:640});
+  await resume('g10-u03',74,'female','low');
+  const boss=await enterDuel('triple_combo',1600,1580);
+  for(const step of boss.comboSteps.slice(0,2)) await button(step.correctAnswer).evaluate(b=>b.click());
+  await checkBoard('phrases');
+  const timer=await page.getByText(/^Thời gian: \d+s$/).innerText();
+  assert(parseInt(timer.match(/\d+/)[0],10)>40,'Ordering needs a fresh clock');
+  await answerWrong('Xuất Chiêu Phá Trận');
+  await button('Xếp lại · Giữ hai chiêu trước').tap();
+  await checkBoard('phrases');
+  assert.equal(await chosen.count(),0);
+  await orderTiles(boss.comboSteps[2]);
+  await button('Xuất Chiêu Phá Trận').evaluate(b=>b.click());
+  await page.locator('.duel-questions[data-question="1"]').waitFor();
+  for(const step of boss.comboSteps.slice(0,2)) await button(step.correctAnswer).evaluate(b=>b.click());
+  await checkBoard('words');
+  await snap('order_small_boss',stage);
+  const state=await stored();
+  for(const id of boss.knowledgeItemIds) {
+    assert.equal(state.knowledgeMastery[id].timesIncorrect,1);
+    assert.equal(state.knowledgeMastery[id].timesCorrect,1);
+  }
+  report.ordering={standalone:true, npc:true, comboRetry:true, save:true};
+  note('order: boss retry, phase 2 words and single grading OK');
+}
+
 async function dist() {
   await fresh(); await start();
   await seed('g10-u03',74,'female','low');
@@ -527,6 +647,7 @@ try {
     args:software ? ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage'] : []});
   if(run('telemetry')) await telemetry();
   if(run('combat')) await combat();
+  if(selected?.includes('order')) await ordering();
   if(run('shots')) await shots();
   if(run('mobile')) await mobile();
   if(run('dist')) await dist();

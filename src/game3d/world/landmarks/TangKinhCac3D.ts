@@ -91,6 +91,7 @@ function sealRing(parent: Group, material: MeshStandardMaterial, radius: number,
 }
 
 export class TangKinhCac3D {
+  readonly shell;
   readonly root = anchor('tang_kinh_cac', 1150, 420);
   readonly seal = anchor('tang_kinh_cac_seal', 1150, 520, this.root);
   private readonly rings: Group[];
@@ -100,7 +101,7 @@ export class TangKinhCac3D {
   constructor(tracker: ResourceTracker, material = lacquer(tracker)) {
     const pavilion = new Joinery();
     hall(pavilion);
-    pavilion.finish(this.root, 'Tàng Kinh Các · lầu bát giác', material);
+    this.shell = pavilion.finish(this.root, 'Tàng Kinh Các · lầu bát giác', material);
     this.seal.userData.interactiveZoneId = this.seal.name;
     const altar = new Joinery();
     // Walk-through seal: inlaid flush with the paving, not a blocking pedestal.

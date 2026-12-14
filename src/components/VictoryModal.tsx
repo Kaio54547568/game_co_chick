@@ -7,12 +7,14 @@ interface VictoryModalProps {
   profile: PlayerProfile;
   onContinue: () => void;
   onOpenInventory: () => void;
+  onOpenTower: () => void;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
   profile,
   onContinue,
   onOpenInventory,
+  onOpenTower,
 }) => {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md select-none animate-fadeIn">
@@ -23,7 +25,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
       />
       <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/80 to-transparent" />
 
-      <div className="relative z-10 w-full max-w-lg bg-stone-900/95 border-2 border-amber-500 rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center text-center gap-5 text-stone-100">
+      <div className="relative z-10 max-h-full overflow-y-auto [&>*]:shrink-0 w-full max-w-lg bg-stone-900/95 border-2 border-amber-500 rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center text-center gap-5 text-stone-100">
         {/* Trophy Icon */}
         <div className="w-20 h-20 rounded-full bg-gradient-to-br from-amber-500 to-yellow-600 border-2 border-yellow-200 flex items-center justify-center text-stone-950 shadow-wuxia-gold animate-wuxia-float">
           <Trophy className="w-10 h-10" />
@@ -39,7 +41,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             Bình Định Ma Giáo
           </h2>
           <p className="text-xs sm:text-sm text-stone-300 mt-1 max-w-sm">
-            Chúc mừng thiếu hiệp <b>{profile.name}</b> đã trảm sát Loạn Ngữ Kiếm Ma, phá tan tà pháp xáo trộn văn phạm và khôi phục sự thanh bình cho Unit 1!
+            Thiếu hiệp <b>{profile.name}</b> đã khôi phục bình yên cho bài {Number(profile.selectedUnitId?.split('-u')[1] || 1)} của lớp {profile.selectedGrade || 10}. Hãy thử sức với ải liên hoàn tại Tháp Văn Xương!
           </p>
         </div>
 
@@ -82,6 +84,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         </div>
 
         {/* Actions */}
+        <button onClick={onOpenTower} className="w-full min-h-11 rounded-xl bg-amber-200 px-3 font-bold text-stone-950 hover:bg-amber-100">
+          Luyện tiếp tại Tháp Văn Xương
+        </button>
         <div className="flex flex-col sm:flex-row gap-3 w-full">
           <button
             onClick={() => {

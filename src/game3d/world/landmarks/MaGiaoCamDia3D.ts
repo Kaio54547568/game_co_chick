@@ -161,6 +161,7 @@ function bindings() {
 }
 
 export class MaGiaoCamDia3D {
+  readonly shell;
   readonly root: Group;
   private readonly clock = createVfxClock();
   private readonly barrier = new Mesh(new PlaneGeometry(8.49, 6.76), createBossBarrierMaterial(false, this.clock));
@@ -180,7 +181,7 @@ export class MaGiaoCamDia3D {
     this.root.userData.interactiveZoneId = 'climax_gate';
     const arch = new Joinery();
     sanctum(arch);
-    arch.finish(this.root, 'Ma Giáo Cấm Địa · trấn môn', material);
+    this.shell = arch.finish(this.root, 'Ma Giáo Cấm Địa · trấn môn', material);
     this.field = new Mesh(new PlaneGeometry(8.56, 7.58), portal(this.clock, false, hasRealBoss));
     this.crown = new Mesh(new CircleGeometry(1.9, 36), portal(this.clock, true, hasRealBoss));
     this.field.position.set(0, 4.48, -.27);

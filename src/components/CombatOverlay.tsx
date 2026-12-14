@@ -5,7 +5,6 @@ import {
   CombatQuestion,
   CombatMode,
   DialogueTacticalChoice,
-  ComboStepItem,
 } from '../types/game';
 import type { QualityLevel } from '../game3d/types';
 
@@ -15,6 +14,8 @@ import { soundService } from '../services/sound';
 import { speechService } from '../services/speechService';
 import { CombatEngine, CombatTurnResult, CombatTurnModifiers } from '../services/combatEngine';
 import { CombatTurnGate } from '../services/combatTurnGate';
+import { orderLesson, orderSeconds, OrderAttempt } from '../services/sentenceOrder';
+import { OrderReview, SentenceOrder } from './SentenceOrder';
 import { MasteryEngine } from '../services/masteryEngine';
 import { RemediationAdvisor } from '../data/progressionBalance';
 import {
@@ -127,7 +128,14 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     questionPool.current[questionIdx % questionPool.current.length] || allUnitQuestions[0];
 
   const currentMode: CombatMode = currentQuestion.combatMode || initialEnemy.combatMode || 'standard';
-  const questionTimeLimit = bossPhase === 2 ? BOSS_PHASE_TWO_SECONDS : Math.max(currentMode === 'triple_combo' ? 45 : 30, currentQuestion.timeLimit || 0);
+  const [comboStepIndex, setComboStepIndex] = useState(0);
+  const [retryingOrder, setRetryingOrder] = useState(false);
+  const currentStep = currentMode === 'triple_combo' ? currentQuestion.comboSteps?.[comboStepIndex] : undefined;
+  const orderAnswer = currentMode === 'unseal' ? currentQuestion.correctAnswer :
+    currentStep?.wordsToOrder?.length ? currentStep.correctAnswer : undefined;
+  const lesson = React.useMemo(() => orderAnswer ? orderLesson(orderAnswer) : undefined, [orderAnswer]);
+  const questionTimeLimit = lesson ? orderSeconds(lesson, currentQuestion.timeLimit) :
+    bossPhase === 2 ? BOSS_PHASE_TWO_SECONDS : Math.max(currentMode === 'triple_combo' ? 45 : 30, currentQuestion.timeLimit || 0);
 
   // Tactical Briefing before combat begins
   const [showBriefing, setShowBriefing] = useState<boolean>(
@@ -141,10 +149,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [turnResult, setTurnResult] = useState<CombatTurnResult | null>(null);
   const [combo, setCombo] = useState<number>(0);
-
-  // Mode 1: Phá Phong Ấn (Unseal) Word Tiles State
-  const [availableWords, setAvailableWords] = useState<string[]>([]);
-  const [orderedWords, setOrderedWords] = useState<string[]>([]);
 
   // Mode 2: Đoạt Lại Vong Từ (Hint State)
   const [isHintUsed, setIsHintUsed] = useState<boolean>(false);
@@ -161,11 +165,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
   // Mode 5: Hộ Tống Hội Thoại (Tactical Dialogue State)
   const [tacticalBuffNotice, setTacticalBuffNotice] = useState<string | null>(null);
-
-  // Mode 6: Liên Hoàn Tam Chiêu (3-Phase Combo State)
-  const [comboStepIndex, setComboStepIndex] = useState<number>(0);
-  const [comboStepOrderedWords, setComboStepOrderedWords] = useState<string[]>([]);
-  const [comboStepAvailWords, setComboStepAvailWords] = useState<string[]>([]);
 
   // One visual dispatch per resolved turn. A buff shares its attack event;
   // a React batch must never replace an attack with a second visual update.
@@ -198,24 +197,12 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     setShowHintText(false);
     setShowTranscript(false);
     setSelectedEvidenceIndex(null);
-    setComboStepIndex(0);
-
     setTimeLeft(questionTimeLimit);
-    setStartTime(Date.now());
-
-    // Word order setup for Mode 1
-    if (currentMode === 'unseal' && currentQuestion.wordsToOrder) {
-      setAvailableWords([...currentQuestion.wordsToOrder].sort(() => Math.random() - 0.5));
-      setOrderedWords([]);
-    }
-
+    // Repeating the final combo step keeps the completed prerequisites,
+    // but also their elapsed time. A retry cannot grant a free speed bonus.
+    if (!retryingOrder || !currentStep) setStartTime(Date.now());
     setIsAudioPlaying(false);
     setReplaysLeft(currentQuestion.maxReplays || 3);
-    const first = currentQuestion.comboSteps?.[0];
-    if (first?.wordsToOrder) {
-      setComboStepAvailWords([...first.wordsToOrder].sort(() => Math.random() - 0.5));
-      setComboStepOrderedWords([]);
-    }
     return () => gate.reset();
   }, [questionIdx, bossPhase, attempt, gate]);
 
@@ -266,11 +253,11 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     }
 
     const timer = setInterval(() => {
-      setTimeLeft((prev) => Math.max(0, prev - 1));
+      if (!lesson || !document.hidden) setTimeLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [timeLeft, isAnswered, combatOutcome, isPhaseTransitioning, isAudioPlaying, showBriefing]);
+  }, [timeLeft, isAnswered, combatOutcome, isPhaseTransitioning, isAudioPlaying, showBriefing, lesson]);
 
   // Keyboard listener for Tactical Briefing dismiss (Enter / Space)
   useEffect(() => {
@@ -289,51 +276,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
 
   const handleTimeout = () => {
     processAnswerResult(false, questionTimeLimit, null);
-  };
-
-  // --- MODE 1: Phá Phong Ấn (Unseal) Handlers ---
-  const handleAddWordToOrder = (word: string, index: number) => {
-    soundService.playClick();
-    const newAvail = [...availableWords];
-    newAvail.splice(index, 1);
-    setAvailableWords(newAvail);
-    setOrderedWords((prev) => [...prev, word]);
-  };
-
-  const handleRemoveWordFromOrder = (word: string, index: number) => {
-    soundService.playClick();
-    const newOrdered = [...orderedWords];
-    newOrdered.splice(index, 1);
-    setOrderedWords(newOrdered);
-    setAvailableWords((prev) => [...prev, word]);
-  };
-
-  const handleResetWords = () => {
-    soundService.playClick();
-    if (currentQuestion.wordsToOrder) {
-      setAvailableWords([...currentQuestion.wordsToOrder]);
-      setOrderedWords([]);
-    }
-  };
-
-  const handleUndoWord = () => {
-    if (orderedWords.length === 0) return;
-    soundService.playClick();
-    const lastWord = orderedWords[orderedWords.length - 1];
-    setOrderedWords((prev) => prev.slice(0, -1));
-    setAvailableWords((prev) => [...prev, lastWord]);
-  };
-
-  const handleSubmitUnseal = () => {
-    if (orderedWords.length === 0 || isAnswered) return;
-    const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
-    const formedSentence = orderedWords.join(' ');
-
-    const cleanFormed = formedSentence.replace(/[.,!?]/g, '').trim().toLowerCase();
-    const cleanTarget = currentQuestion.correctAnswer.replace(/[.,!?]/g, '').trim().toLowerCase();
-    const isCorrect = cleanFormed === cleanTarget;
-
-    processAnswerResult(isCorrect, responseTimeSec, formedSentence);
   };
 
   // --- MODE 4: Thiên Diện Phá Ảo (Evidence Anchor) Submit ---
@@ -382,9 +324,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
         setShowTranscript(false);
         setComboStepIndex(comboStepIndex + 1);
         const nextStep = steps[comboStepIndex + 1];
-        if (nextStep.wordsToOrder) {
-          setComboStepAvailWords([...nextStep.wordsToOrder].sort(() => Math.random() - 0.5));
-          setComboStepOrderedWords([]);
+        if (nextStep.wordsToOrder?.length) {
+          setTimeLeft(orderSeconds(orderLesson(nextStep.correctAnswer), currentQuestion.timeLimit));
         }
         if (nextStep.stepType === 'listen' && nextStep.listeningScript) {
           setReplaysLeft(3);
@@ -403,50 +344,16 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     }
   };
 
-  const handleAddComboWord = (word: string, index: number) => {
-    soundService.playClick();
-    const newAvail = [...comboStepAvailWords];
-    newAvail.splice(index, 1);
-    setComboStepAvailWords(newAvail);
-    setComboStepOrderedWords((prev) => [...prev, word]);
-  };
-
-  const handleRemoveComboWord = (word: string, index: number) => {
-    soundService.playClick();
-    const newOrdered = [...comboStepOrderedWords];
-    newOrdered.splice(index, 1);
-    setComboStepOrderedWords(newOrdered);
-    setComboStepAvailWords((prev) => [...prev, word]);
-  };
-
-  const handleResetComboWords = () => {
-    soundService.playClick();
-    const activeStep = currentQuestion.comboSteps?.[comboStepIndex];
-    if (activeStep?.wordsToOrder) {
-      setComboStepAvailWords([...activeStep.wordsToOrder]);
-      setComboStepOrderedWords([]);
+  const handleSubmitOrder = ({ sentence, correct }: OrderAttempt) => {
+    if (!lesson || isAnswered || showBriefing || combatOutcome || isPhaseTransitioning) return;
+    const elapsed = Math.max(0.5, (Date.now() - startTime) / 1000);
+    // Even if a later combo puts ordering first, a successful intermediate
+    // step may not bypass the rest of the combo or record double mastery.
+    if (correct && currentStep && comboStepIndex + 1 < (currentQuestion.comboSteps?.length || 0)) {
+      handleComboStepSelectOption(currentStep.correctAnswer);
+      return;
     }
-  };
-
-  const handleSubmitComboWords = () => {
-    if (comboStepOrderedWords.length === 0 || isAnswered || !currentQuestion.comboSteps) return;
-    const activeStep = currentQuestion.comboSteps[comboStepIndex];
-    const formedSentence = comboStepOrderedWords.join(' ');
-    const cleanFormed = formedSentence.replace(/[.,!?]/g, '').trim().toLowerCase();
-    const cleanTarget = activeStep.correctAnswer.replace(/[.,!?]/g, '').trim().toLowerCase();
-    const isCorrect = cleanFormed === cleanTarget;
-
-    if (isCorrect) {
-      soundService.playHit();
-      speechService.stop();
-      setIsAudioPlaying(false);
-      const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
-      processAnswerResult(true, responseTimeSec, 'Tam Chiêu Hoàn Hảo');
-    } else {
-      soundService.playError();
-      const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
-      processAnswerResult(false, responseTimeSec, formedSentence);
-    }
+    processAnswerResult(correct, elapsed, sentence);
   };
 
   // --- Standard Multiple Choice Handler ---
@@ -565,6 +472,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   };
 
   const startSecondPhase = () => {
+    setComboStepIndex(0);
+    setRetryingOrder(false);
     setBossPhase(2);
     setEnemyMaxHp(initialEnemy.maxHp + 80);
     setEnemyHp(initialEnemy.maxHp + 80);
@@ -574,11 +483,17 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   };
 
   const handleNextQuestion = () => {
-    if (canAdvance) setQuestionIdx(questionIdx + 1);
+    if (!canAdvance) return;
+    setComboStepIndex(0);
+    setRetryingOrder(false);
+    setQuestionIdx(questionIdx + 1);
   };
 
   const handleRetryCurrentQuestion = () => {
-    if (canAdvance) setAttempt(attempt + 1);
+    if (!canAdvance) return;
+    if (!lesson) setComboStepIndex(0);
+    setRetryingOrder(Boolean(lesson));
+    setAttempt(attempt + 1);
   };
 
   const handleClaimVictory = () => {
@@ -597,6 +512,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
     setPlayerHp(profile.stats.maxHp);
     setEnemyHp(initialEnemy.hp);
     setEnemyMaxHp(initialEnemy.maxHp);
+    setComboStepIndex(0);
+    setRetryingOrder(false);
     setBossPhase(1);
     setQuestionIdx(0);
     setCombatOutcome(null);
@@ -628,6 +545,23 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
   };
 
   const modeBadge = getModeBadge(currentMode);
+  const practiced = currentQuestion.knowledgeItemIds.length > 0 && currentQuestion.knowledgeItemIds.every(
+    id => (profile.knowledgeMastery?.[id]?.mastery ?? 0) >= 50
+  );
+  const sentenceBoard = lesson && (
+    <SentenceOrder
+      key={`${questionIdx}:${comboStepIndex}:${attempt}`}
+      lesson={lesson}
+      advanced={!retryingOrder && (bossPhase === 2 || practiced)}
+      disabled={isAnswered}
+      submitText={currentStep ? 'Xuất Chiêu Phá Trận' : 'Xuất Chiêu Phá Ấn'}
+      onHint={() => setIsHintUsed(true)}
+      onSubmit={handleSubmitOrder}
+    />
+  );
+  const orderReview = lesson && turnResult && (
+    <OrderReview lesson={lesson} correct={turnResult.isCorrect} answer={selectedOption} />
+  );
   const remediationAdvice = RemediationAdvisor.getAdvice(
     initialEnemy.learningSkill || currentQuestion?.knowledgeItemIds?.join(' ') || initialEnemy.name,
     profile.selectedUnitId || ''
@@ -738,7 +672,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
               <h3 className="text-lg sm:text-2xl font-bold text-amber-100">
                 “{initialEnemy.dialoguePhase2 || 'Khá khen tiểu bối! Hãy nếm thử Cuồng Nộ Ma Kiếm!'}”
               </h3>
-              <p className="text-stone-200 text-sm">Giai đoạn 2: Bạn có {BOSS_PHASE_TWO_SECONDS} giây cho mỗi lượt.</p>
+              <p className="text-stone-200 text-sm">Giai đoạn 2: {BOSS_PHASE_TWO_SECONDS} giây cho phần chọn đáp án. Xếp câu có thời gian riêng.</p>
             </div>
           </div>
         )}
@@ -749,7 +683,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
             className="duel-questions rounded-2xl border border-amber-600/40 bg-stone-900/95 p-3 shadow-2xl"
             hidden={showBriefing}>
             {/* Timer Bar & Audio playback banner */}
-            <div className="flex items-center justify-between gap-3">
+            <div className={`flex items-center justify-between gap-3 ${lesson ? 'sticky top-0 z-10 bg-stone-900 py-1' : ''}`}>
               <div className="flex items-center gap-1.5 text-xs text-amber-400 font-bold">
                 <Timer className="w-4 h-4 text-amber-400" />
                 <span>Thời gian: {timeLeft}s</span>
@@ -772,77 +706,19 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
               </div>
             </div>
 
-            {/* Prompt Box */}
+            {/* Ordering gets its own translated target instead of a generic battle prompt. */}
             <div className="bg-stone-950/90 border border-stone-800 rounded-xl p-3 sm:p-4">
               <p className="text-sm sm:text-base font-bold text-amber-100 whitespace-pre-line">
-                {currentQuestion.prompt}
+                {lesson?.meaning ? (
+                  <>
+                    <span className="text-amber-400">{currentStep ? `Chiêu ${comboStepIndex + 1}/${currentQuestion.comboSteps?.length} · ` : ''}Xếp câu: </span>
+                    {lesson.meaning}
+                  </>
+                ) : lesson ? currentStep?.prompt || currentQuestion.prompt : currentQuestion.prompt}
               </p>
             </div>
 
-            {/* ----------------- MODE 1: PHÁ PHONG ẤN UI ----------------- */}
-            {currentMode === 'unseal' && (
-              <div className="flex flex-col gap-2.5">
-                {/* Sentence assembly drop slot */}
-                <div className="min-h-12 p-2.5 rounded-xl border-2 border-dashed border-amber-500/60 bg-stone-950/70 flex flex-wrap gap-2 items-center">
-                  {orderedWords.length === 0 ? (
-                    <span className="text-xs text-stone-500 italic">
-                      Nhấn vào các mảnh từ bên dưới để sắp xếp kiếm quyết...
-                    </span>
-                  ) : (
-                    orderedWords.map((word, idx) => (
-                      <button
-                        key={idx}
-                        disabled={isAnswered}
-                        onClick={() => handleRemoveWordFromOrder(word, idx)}
-                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-xs shadow transition active:scale-95 flex items-center gap-1"
-                      >
-                        <span>{word}</span>
-                        <X className="w-3 h-3 text-stone-900" />
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                {/* Available word tiles pool */}
-                <div className="p-2 rounded-xl bg-stone-950/50 border border-stone-800 flex flex-wrap gap-2 min-h-10 items-center">
-                  {availableWords.map((word, idx) => (
-                    <button
-                      key={idx}
-                      disabled={isAnswered}
-                      onClick={() => handleAddWordToOrder(word, idx)}
-                      className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-500/40 font-semibold text-xs transition active:scale-95"
-                    >
-                      {word}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Action buttons: Reset, Undo, Submit */}
-                <div className="flex gap-2 justify-end pt-1">
-                  <button
-                    disabled={isAnswered || orderedWords.length === 0}
-                    onClick={handleUndoWord}
-                    className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-bold border border-stone-700 transition"
-                  >
-                    Hoàn Tác
-                  </button>
-                  <button
-                    disabled={isAnswered || orderedWords.length === 0}
-                    onClick={handleResetWords}
-                    className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-bold border border-stone-700 transition"
-                  >
-                    Làm Lại
-                  </button>
-                  <button
-                    disabled={isAnswered || orderedWords.length === 0}
-                    onClick={handleSubmitUnseal}
-                    className="px-5 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-yellow-600 hover:from-amber-500 text-stone-950 text-xs font-black shadow transition active:scale-95"
-                  >
-                    Xuất Chiêu Phá Ấn ⚡
-                  </button>
-                </div>
-              </div>
-            )}
+            {sentenceBoard}
 
             {/* ----------------- MODE 2: ĐOẠT LẠI VONG TỪ UI ----------------- */}
             {currentMode === 'lost_word' && (
@@ -1076,7 +952,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
             )}
 
             {/* ----------------- MODE 6: LIÊN HOÀN TAM CHIÊU UI ----------------- */}
-            {currentMode === 'triple_combo' && currentQuestion.comboSteps && (
+            {currentMode === 'triple_combo' && currentQuestion.comboSteps && !lesson && (
               <div className="flex flex-col gap-2.5">
                 {/* 3 Steps Pipeline Indicator */}
                 <div className="flex items-center justify-between p-2 rounded-xl bg-stone-950 border border-rose-500/40">
@@ -1159,65 +1035,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                         </div>
                       )}
 
-                      {/* Step 3 Word Unseal Puzzle (if activeStep has wordsToOrder) */}
-                      {activeStep.wordsToOrder && activeStep.wordsToOrder.length > 0 ? (
-                        <div className="space-y-3">
-                          {/* Assembled Sentence Area */}
-                          <div className="min-h-[50px] p-3 rounded-xl bg-stone-900 border-2 border-dashed border-rose-500/50 flex flex-wrap gap-1.5 items-center">
-                            {comboStepOrderedWords.length === 0 ? (
-                              <span className="text-xs text-stone-500 italic">
-                                Bấm các từ bên dưới để ghép thành kiếm chiêu hoàn chỉnh...
-                              </span>
-                            ) : (
-                              comboStepOrderedWords.map((word, wIdx) => (
-                                <button
-                                  key={wIdx}
-                                  disabled={isAnswered}
-                                  onClick={() => handleRemoveComboWord(word, wIdx)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-900/80 border border-rose-500 text-rose-200 text-xs font-semibold hover:bg-rose-800 transition"
-                                >
-                                  {word} ✕
-                                </button>
-                              ))
-                            )}
-                          </div>
-
-                          {/* Available Word Pool */}
-                          <div className="flex flex-wrap gap-2">
-                            {comboStepAvailWords.map((word, wIdx) => (
-                              <button
-                                key={wIdx}
-                                disabled={isAnswered}
-                                onClick={() => handleAddComboWord(word, wIdx)}
-                                className="px-3 py-1.5 rounded-lg bg-stone-800 border border-stone-700 hover:border-rose-400 hover:bg-stone-700 text-stone-200 text-xs font-semibold transition active:scale-95"
-                              >
-                                {word}
-                              </button>
-                            ))}
-                          </div>
-
-                          {/* Action controls for Unseal Step */}
-                          <div className="flex items-center justify-between pt-1">
-                            <button
-                              disabled={comboStepOrderedWords.length === 0 || isAnswered}
-                              onClick={handleResetComboWords}
-                              className="px-3 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-400 text-xs"
-                            >
-                              Xếp lại từ đầu
-                            </button>
-
-                            <button
-                              disabled={comboStepOrderedWords.length === 0 || isAnswered}
-                              onClick={handleSubmitComboWords}
-                              className="px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 text-stone-950 font-bold text-xs shadow active:scale-95 transition"
-                            >
-                              Xuất Chiêu Phá Trận ⚔️
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        /* Options fallback for non-unseal steps or multiple choice */
-                        activeStep.options && (
+                      {activeStep.options && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             {activeStep.options.map((opt, oIdx) => (
                               <button
@@ -1230,7 +1048,6 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                               </button>
                             ))}
                           </div>
-                        )
                       )}
                     </div>
                   );
@@ -1265,9 +1082,11 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                   >
                     {turnResult.feedbackText}
                   </span>
-                  <span className="text-[11px] text-stone-400 italic block mt-0.5">
-                    {currentQuestion.explanation}
-                  </span>
+                  {orderReview || (
+                    <span className="text-[11px] text-stone-400 italic block mt-0.5">
+                      {!turnResult.isCorrect && currentStep ? currentStep.hint : currentQuestion.explanation}
+                    </span>
+                  )}
                 </div>
 
                 {enemyHp > 0 && playerHp > 0 && (
@@ -1279,7 +1098,7 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                         className="disabled:opacity-50 px-4 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-amber-300 border border-amber-600/40 font-bold text-xs shadow whitespace-nowrap active:scale-95 transition flex items-center gap-1.5"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Luyện Lại Chiêu Này</span>
+                        <span>{lesson && currentStep ? 'Xếp lại · Giữ hai chiêu trước' : 'Luyện Lại Chiêu Này'}</span>
                       </button>
                     )}
 
@@ -1395,6 +1214,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                 </p>
               </div>
 
+              {orderReview}
+
               {/* Weakness analysis summary if Boss / Triple Combo */}
               {currentQuestion.weaknessAnalysis && (
                 <div className="w-full p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-left text-xs text-amber-200">
@@ -1445,6 +1266,8 @@ export const CombatOverlay: React.FC<CombatOverlayProps> = ({
                   Sinh lực đã cạn kiệt trước tà công của đối thủ. Hãy dưỡng sức và củng cố tri thức trước khi thử thách lại!
                 </p>
               </div>
+
+              {orderReview}
 
               {/* Targeted Pedagogical Remediation Card */}
               {remediationAdvice && (

@@ -41,6 +41,16 @@ import { Analytics } from '@vercel/analytics/react';
 import { createUnitQuests } from './data/questsData';
 import { evaluateUnitUnlocks } from './data/progressionBalance';
 
+// The full practice bank is only needed after the player opens the tower.
+const LearningTower = React.lazy(() => import('./components/LearningTower').catch(() => ({
+  default: ({ onClose }: { onClose: () => void }) => (
+    <div role="alert" className="fixed inset-0 z-50 grid place-content-center bg-stone-950 p-5 text-center">
+      Không tải được Tháp Văn Xương. Kiểm tra kết nối rồi tải lại trang.
+      <button className="mt-3 min-h-11 text-amber-200" onClick={onClose}>Trở về</button>
+    </div>
+  ),
+})));
+
 // The world needs encounter IDs. Older saves can contain only the enemy ID
 // or a boss flag. Adapt the view of that save, never rewrite its achievements.
 function worldState(profile: PlayerProfile) {
@@ -83,6 +93,11 @@ export const App: React.FC = () => {
   const [activeCombatEnemy, setActiveCombatEnemy] = useState<CombatEnemy | null>(null);
   const [activeEncounterId, setActiveEncounterId] = useState<string | null>(null);
   const [showTraining, setShowTraining] = useState<boolean>(false);
+  const [showTower, setShowTower] = useState(false);
+  const dueCount = React.useMemo(() => {
+    const now = Date.now();
+    return Object.values(profile?.learningTower?.cards ?? {}).filter(m => m?.due <= now).length;
+  }, [profile?.learningTower, showTower, isGameStarted]);
   const [showInventory, setShowInventory] = useState<boolean>(false);
   const [showQuests, setShowQuests] = useState<boolean>(false);
   const [showVictory, setShowVictory] = useState<boolean>(false);
@@ -123,6 +138,7 @@ export const App: React.FC = () => {
     showChallenge ||
     showCombat ||
     showTraining ||
+    showTower ||
     showInventory ||
     showQuests ||
     showVictory ||
@@ -611,6 +627,7 @@ export const App: React.FC = () => {
               <div className="mt-2 grid grid-cols-2 gap-2 text-sm text-amber-100">
                 <button className="min-h-11 rounded-xl bg-white/10" onClick={() => setShowVocabulary(true)}>Học từ</button>
                 <button className="min-h-11 rounded-xl bg-white/10" onClick={() => setShowTraining(true)}>Luyện tập</button>
+                <button className="col-span-2 min-h-11 rounded-xl bg-white/10" onClick={() => setShowTower(true)}>Tháp Văn Xương</button>
               </div>
             </section>
           </div>
@@ -633,6 +650,8 @@ export const App: React.FC = () => {
             />
 
             <BottomNav
+              onOpenTower={() => setShowTower(true)}
+              towerDue={dueCount}
               onOpenQuests={() => setShowQuests(true)}
               onOpenVocabulary={() => setShowVocabulary(true)}
               onOpenInventory={() => setShowInventory(true)}
@@ -733,6 +752,17 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showTower && profile && (
+        <React.Suspense fallback={
+          <div className="fixed inset-0 z-50 grid place-content-center bg-stone-950/90 text-center" role="status">
+            Đang mở Tháp Văn Xương…
+            <button className="mt-3 min-h-11 text-amber-200" onClick={() => setShowTower(false)}>Trở về</button>
+          </div>
+        }>
+          <LearningTower profile={profile} setProfile={setProfile} onClose={() => setShowTower(false)} />
+        </React.Suspense>
+      )}
+
       {/* Training Modal (Cọc Luyện Công Trúc Lâm) */}
       {showTraining && profile && (
         <TrainingModal
@@ -773,6 +803,10 @@ export const App: React.FC = () => {
       {showVictory && profile && (
         <VictoryModal
           profile={profile}
+          onOpenTower={() => {
+            setShowVictory(false);
+            setShowTower(true);
+          }}
           onContinue={() => setShowVictory(false)}
           onOpenInventory={() => {
             setShowVictory(false);

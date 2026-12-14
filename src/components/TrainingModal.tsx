@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   PlayerProfile,
   CombatQuestion,
@@ -48,18 +48,24 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({
   const [masteryDiffs, setMasteryDiffs] = useState<ItemMasteryDiff[]>([]);
   const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
   const [showTranscript, setShowTranscript] = useState<boolean>(false);
+  const answeredRef = useRef(false);
 
   // Khởi tạo buổi luyện 5 câu thích ứng khi mở modal
   useEffect(() => {
     if (isOpen) {
       const unitPool = UnitContentService.getUnitCombatQuestions(profile.selectedUnitId || 'g10-u01');
-      const questionPool = unitPool.length > 0 ? unitPool : ALL_COMBAT_QUESTIONS;
+      // The standalone trainer has no evidence, ordered-word or combo controls.
+      // Do not ask for an action the learner cannot perform here.
+      const questionPool = (unitPool.length > 0 ? unitPool : ALL_COMBAT_QUESTIONS)
+        .filter(q => !q.comboSteps && !q.passageSentences && !q.wordsToOrder &&
+          q.options.length > 1 && q.options.includes(q.correctAnswer));
       const selected = MasteryEngine.selectAdaptiveQuestions(
         questionPool,
         profile.knowledgeMastery || {},
         5
       );
       setQuestions(selected);
+      answeredRef.current = false;
 
       setCurrentIndex(0);
       setSelectedOption(null);
@@ -75,7 +81,9 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({
       speechService.stop();
       setIsAudioPlaying(false);
     }
-  }, [isOpen, profile]);
+    // Each answer saves a new profile. Rebuilding the session then would
+    // erase the feedback and reset the player to question one.
+  }, [isOpen, profile.id, profile.selectedUnitId]);
 
   // Dọn dẹp audio khi unmount
   useEffect(() => {
@@ -113,26 +121,23 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({
   useEffect(() => {
     if (!isOpen || isAnswered || isSessionFinished || questions.length === 0 || isAudioPlaying) return;
 
-    const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleAnswer(null, true); // Hết giờ = tính là trả lời sai
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [isOpen, isAnswered, currentIndex, isSessionFinished, questions, isAudioPlaying]);
+    // A React updater can run twice. Keep submission outside it and guard a
+    // tap landing on the same frame as the last tick.
+    if (timeLeft === 0) {
+      handleAnswer(null, true);
+      return;
+    }
+    const timer = window.setTimeout(() => setTimeLeft(timeLeft - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, isAnswered, currentIndex, isSessionFinished, questions, isAudioPlaying, timeLeft]);
 
   if (!isOpen) return null;
 
   const currentQ = questions[currentIndex];
 
   const handleAnswer = (option: string | null, isTimeout: boolean = false) => {
-    if (isAnswered || !currentQ) return;
+    if (answeredRef.current || isAnswered || !currentQ) return;
+    answeredRef.current = true;
 
     const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
     const isCorrect = !isTimeout && option === currentQ.correctAnswer;
@@ -180,6 +185,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({
   const handleNext = () => {
     soundService.playClick();
     if (currentIndex + 1 < questions.length) {
+      answeredRef.current = false;
       setCurrentIndex((prev) => prev + 1);
       setSelectedOption(null);
       setIsAnswered(false);
@@ -212,7 +218,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({
                 Võ Trường Trúc Lâm — Luyện Công
               </h2>
               <p className="text-[11px] sm:text-xs text-stone-400">
-                Ôn luyện 5 thức thích ứng theo sơ hở tri thức [DEMO]
+                Ôn luyện theo những phần bạn chưa nắm vững
               </p>
             </div>
           </div>

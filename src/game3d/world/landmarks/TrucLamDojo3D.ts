@@ -85,6 +85,7 @@ function sparringBorder(b: Joinery) {
 }
 
 export class TrucLamDojo3D {
+  readonly shell;
   readonly root = anchor('truc_lam', 2550, 660);
   readonly dummy = anchor(TRAINING_DUMMY.id, TRAINING_DUMMY.x, TRAINING_DUMMY.y, this.root);
   private readonly trunk: Mesh;
@@ -94,7 +95,7 @@ export class TrucLamDojo3D {
     const frame = new Joinery();
     dojo(frame);
     bamboo(frame);
-    frame.finish(this.root, 'Trúc Lâm · võ đường', material);
+    this.shell = frame.finish(this.root, 'Trúc Lâm · võ đường', material);
     const court = anchor('vo_luyen_dai', 2550, 780, this.root);
     const border = new Joinery();
     sparringBorder(border);

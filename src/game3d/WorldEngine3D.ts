@@ -7,6 +7,7 @@ import { CameraController3D } from './camera/CameraController3D';
 import { PLAYER_SPAWN_LOGICAL, PLAYER_SPRINT_SPEED_PX, PLAYER_WALK_SPEED_PX } from './core/Constants';
 import type { Vec2Logical } from './core/CoordinateMapper';
 import { EngineLoop } from './core/EngineLoop';
+import { IdleCadence } from './core/IdleCadence';
 import { readGraphicsSettings, saveGraphicsSettings } from './core/QualityManager';
 import { RendererManager } from './core/RendererManager';
 import { ResourceTracker } from './core/ResourceTracker';
@@ -15,7 +16,7 @@ import { InputController3D } from './input/InputController3D';
 import { InteractionSystem3D } from './interaction/InteractionSystem3D';
 import { SelectionReticle3D } from './interaction/SelectionReticle3D';
 import { LevelBuilder3D } from './LevelBuilder3D';
-import type { CameraMode, EnginePerformanceStats, Game3DHandle, Game3DInitialState, QualityLevel } from './types';
+import type { CameraMode, EnginePerformanceStats, Game3DHandle, Game3DInitialState, QualityLevel, QualityPresetConfig } from './types';
 import { ParticleSystem3D } from './vfx/ParticleSystem3D';
 import { TextureCache3D } from './vfx/TextureCache3D';
 import { getBiomePreset } from './world/BiomeCatalog';
@@ -68,10 +69,12 @@ export class WorldEngine3D implements Game3DHandle {
   private readonly reticle: SelectionReticle3D;
   private readonly sky: SkyDome3D;
   private readonly lights: LightingRig3D;
+  private readonly backdrop = new IdleCadence(10);
   private readonly fpsBadge?: HTMLOutputElement;
   private readonly qa: boolean;
   private readonly pos: Vec2Logical = { ...PLAYER_SPAWN_LOGICAL };
   private readonly facing: Vec2Logical = { x: 0, y: 1 };
+  private detail: QualityPresetConfig;
   private level!: LevelBuilder3D;
   private unitId: string;
   private defeated: readonly string[] = [];
@@ -98,13 +101,16 @@ export class WorldEngine3D implements Game3DHandle {
       this.camera = this.engineTracker.track(new CameraController3D(options.cameraMode ?? settings.cameraMode));
       this.view = new RendererManager(parent, {
         quality: options.quality ?? settings.quality,
+        onDetail: detail => this.applyDetail(detail),
         onResize: (w, h) => {
+          this.backdrop.reset();
           this.width = w;
           this.height = h;
           this.camera.resize(w, h);
         },
       });
       const quality = this.view.preset;
+      this.detail = quality;
       this.cache = this.engineTracker.track(new TextureCache3D(quality));
       this.particles = this.engineTracker.track(new ParticleSystem3D(quality));
       this.player = this.engineTracker.track(new Player3D({
@@ -254,7 +260,8 @@ export class WorldEngine3D implements Game3DHandle {
         this.sky.setBiome(biome);
         this.lights.setBiome(biome);
         this.view.setBloomStrength(biome.bloomStrength);
-        this.level = new LevelBuilder3D(this.scene, config, biome, this.view.preset, this.cache, this.ix, this.defeated);
+        this.level = new LevelBuilder3D(this.scene, config, biome, this.detail, this.cache, this.ix, this.defeated);
+        this.backdrop.reset();
         this.level.setCompletedProps(next.completedPropIds ?? []);
         this.level.setDebug(this.debug);
         this.place(PLAYER_SPAWN_LOGICAL, 0);
@@ -311,7 +318,7 @@ export class WorldEngine3D implements Game3DHandle {
     if (!this.ix.locked && elapsed - this.lastPosition >= .066) this.publishPosition(elapsed);
   }
 
-  private render(dt: number): void {
+  private render(dt: number): void | false {
     if (this.disposed) return;
     try {
       const focus = this.player.root.position;
@@ -319,12 +326,14 @@ export class WorldEngine3D implements Game3DHandle {
       this.lights.update(focus);
       this.sky.update(dt);
       this.particles.update(dt);
-      this.level.present(dt, this.camera.camera, focus, this.pos, this.facing, this.width, this.height);
+      this.level.present(dt, this.camera.camera, focus, this.pos, this.facing, this.width, this.height, this.view.preset.level);
       this.camera.updateOcclusion(this.level.landmarks.root, this.level.foliage.root, this.level.terrain.root);
       const target = this.ix.locked ? null : this.ix.currentNearZone;
       this.player.setNameVisible(!this.ix.locked && !target);
       this.reticle.update(dt, target);
-      this.view.render(this.scene, this.camera.camera, dt);
+      const sample = this.backdrop.sample(dt, this.locked && !this.motionTime);
+      if (sample === null) return false;
+      this.view.render(this.scene, this.camera.camera, sample);
       if (this.fpsBadge && !this.fpsBadge.hidden && this.loop.elapsed - this.lastStats >= .25) {
         this.lastStats = this.loop.elapsed;
         const { fps, drawCalls, triangles } = this.getStats();
@@ -347,13 +356,18 @@ export class WorldEngine3D implements Game3DHandle {
   setQuality(level: QualityLevel): void {
     if (this.disposed || !['low', 'medium', 'high'].includes(level)) return;
     this.view.setQuality(level);
-    const preset = this.view.preset;
+    this.backdrop.reset();
+    this.applyDetail(this.view.preset);
+    eventBus.emit('qualityChanged', level);
+  }
+
+  private applyDetail(preset: QualityPresetConfig): void {
+    this.detail = preset;
     this.lights.setQuality(preset);
     this.particles.setQuality(preset);
     this.cache.setQuality(preset);
     this.player.setQuality(preset);
-    this.level.setQuality(preset);
-    eventBus.emit('qualityChanged', level);
+    this.level.setQuality(preset, this.camera.camera);
   }
 
   setCameraMode(mode: CameraMode): void {

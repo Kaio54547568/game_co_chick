@@ -6,6 +6,7 @@ import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { LevelMapConfig } from '../game/levels/levelConfig';
 import type { Vec2Logical } from './core/CoordinateMapper';
 import { ResourceTracker } from './core/ResourceTracker';
+import { StaticBatches } from './core/StaticBatches';
 import { DebugOverlay3D } from './DebugOverlay3D';
 import { createBoss3D } from './entities/Boss3DFactory';
 import { createEnemy3D } from './entities/Enemy3DFactory';
@@ -154,6 +155,7 @@ export class LevelBuilder3D implements Disposable {
   private readonly levelTracker = new ResourceTracker();
   private readonly frustum = new Frustum();
   private readonly projection = new Matrix4();
+  private readonly batches = new StaticBatches();
   private readonly tiles: Mesh[] = [];
   private readonly volume = new Sphere();
   private debug?: DebugOverlay3D;
@@ -175,6 +177,8 @@ export class LevelBuilder3D implements Disposable {
         if (tile instanceof Mesh && tile.geometry.boundingBox) this.tiles.push(tile);
       });
       this.landmarks = new LandmarkBuilder3D(tracker, config, ix.unitProgress, defeated);
+      const { entrance, library, dojo, scholar, gate } = this.landmarks;
+      this.batches.add(...this.terrain.staticMeshes, entrance.shell, library.shell, dojo.shell, scholar.shell, gate.shell);
       this.foliage = new InstancedFoliage3D(config, biome, quality, tracker);
       this.weather = tracker.track(new AmbientWeather3D(scene, biome, quality));
       this.root.add(this.terrain.root, this.landmarks.root, this.foliage.root);
@@ -244,10 +248,17 @@ export class LevelBuilder3D implements Disposable {
     });
   }
 
-  setQuality(quality: QualityPresetConfig): void {
+  setQuality(quality: QualityPresetConfig, camera?: Camera): void {
     this.quality = quality;
+    if (quality.shadowsEnabled) this.batches.restoreCasters();
     this.terrain.setQuality(quality);
     this.foliage.setQuality(quality);
+    // An automatic tier change can happen between present() and the actual
+    // draw. Do not submit every tree for that one already-overloaded frame.
+    if (camera) {
+      this.foliage.update(0, camera);
+      this.batches.update(camera, quality.shadowsEnabled);
+    }
     this.weather.setQuality(quality);
     this.boss.setQuality(quality);
     for (const npc of this.npcs) npc.setQuality(quality);
@@ -276,13 +287,16 @@ export class LevelBuilder3D implements Disposable {
 
   /** Presentation only. Cull whole rigs before the renderer's shadow pass. */
   present(dt: number, camera: Camera, focus: Vector3, player: Vec2Logical, facing: Vec2Logical,
-    width: number, height: number): void {
+    width: number, height: number, visibility = this.quality.level): void {
     camera.updateMatrixWorld();
+    this.batches.update(camera, this.quality.shadowsEnabled);
     this.frustum.setFromProjectionMatrix(this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     // The tile vertices are already in world space. The mesh's enclosing
     // sphere alone is too loose for the long, shallow view down the avenue.
     for (const tile of this.tiles) tile.visible = !tile.geometry.boundingBox || this.frustum.intersectsBox(tile.geometry.boundingBox);
-    const low = this.quality.level === 'low', medium = this.quality.level === 'medium';
+    // The user's visibility range (and thus picking range) is independent
+    // of adaptive foliage density, rig detail and particle count.
+    const low = visibility === 'low', medium = visibility === 'medium';
     const radius = low ? 32 : medium ? 42 : 62;
     const visible = (actor: Object3D, extent: number) =>
       actor.position.distanceToSquared(focus) <= radius * radius && this.inView(actor, extent);

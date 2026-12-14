@@ -77,6 +77,9 @@ function landscape(biome: UnitBiomePreset, tracker: ResourceTracker) {
       tile.boundingSphere = bounds.getBoundingSphere(new Sphere());
       const patch = new Mesh(tile, material);
       patch.name = 'Địa hình ' + col + ':' + row;
+      // Render the earth after opaque pavers and architecture. Their depth
+      // rejects hidden foothill fragments before the two texture samples.
+      patch.renderOrder = 200;
       patch.receiveShadow = true;
       terrain.add(patch);
     }
@@ -131,7 +134,8 @@ export function buildTerrain3D(
   const { terrain, material } = landscape(biome, tracker);
   const roads = buildRoadPlazas3D(biome);
   const lamps = buildLanternsAndBraziers3D(quality);
-  root.add(terrain, roads.root, buildPerimeterMountains3D(biome), lamps.root);
+  const mountains = buildPerimeterMountains3D(biome);
+  root.add(terrain, roads.root, mountains, lamps.root);
   tracker.track(root);
   let retired = false;
   tracker.track({ dispose() { retired = true; } });
@@ -166,6 +170,7 @@ export function buildTerrain3D(
   });
   return {
     root, ready, update: lamps.update, setUnlocked: lamps.setUnlocked,
+    staticMeshes: [mountains, ...terrain.children, ...roads.root.children].filter((n): n is Mesh => n instanceof Mesh),
     setQuality(next: QualityPresetConfig) {
       quality = next;
       setAnisotropy(material.map, quality);

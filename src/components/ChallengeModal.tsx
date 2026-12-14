@@ -7,6 +7,24 @@ import { soundService } from '../services/sound';
 import { speechService } from '../services/speechService';
 import { ShieldCheck, Timer, AlertCircle, X, ChevronRight, Award, Volume2, Eye } from 'lucide-react';
 import { INITIAL_ITEMS } from '../data/itemsData';
+import { orderLesson, orderSeconds } from '../services/sentenceOrder';
+
+function challengeSeconds(question: CombatQuestion) {
+  return question.type === 'sentence_order'
+    ? orderSeconds(orderLesson(question.correctAnswer), question.timeLimit)
+    : 30;
+}
+
+function prepareQuestions(pool: CombatQuestion[], mastery?: Record<string, KnowledgeMasteryState>) {
+  // Here the player chooses a whole sentence. The generic shuffler only
+  // randomizes multiple_choice, leaving the correct sentence first in all
+  // 30 units. Shuffle the choices without changing the stored question type.
+  return MasteryEngine.selectAdaptiveQuestions(pool, mastery || {}, 3).map(q =>
+    q.type === 'sentence_order'
+      ? { ...q, options: MasteryEngine.shuffleQuestionOptions({ ...q, type: 'multiple_choice' }).options }
+      : q
+  );
+}
 
 interface ChallengeModalProps {
   currentQuest: Quest | undefined;
@@ -25,13 +43,16 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
   onAnswerKnowledge,
   onClose,
 }) => {
-  const unitQuestions = selectedUnitId ? UnitContentService.getUnitChallengeQuestions(selectedUnitId) : TANG_KINH_CAC_CHALLENGE_QUESTIONS;
-  const pool = unitQuestions.length >= 3 ? unitQuestions : TANG_KINH_CAC_CHALLENGE_QUESTIONS;
-  const [questions, setQuestions] = useState<CombatQuestion[]>(() => MasteryEngine.selectAdaptiveQuestions(pool, knowledgeMastery || {}, 3));
+  const pool = React.useMemo(() => {
+    const unit = selectedUnitId ? UnitContentService.getUnitChallengeQuestions(selectedUnitId) : [];
+    return unit.length >= 3 ? unit : TANG_KINH_CAC_CHALLENGE_QUESTIONS;
+  }, [selectedUnitId]);
+  const [questions, setQuestions] = useState(() => prepareQuestions(pool, knowledgeMastery));
+  const answered = React.useRef(false);
 
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
-  const [timeLeft, setTimeLeft] = useState(30);
+  const [timeLeft, setTimeLeft] = useState(() => challengeSeconds(questions[0]));
   const [startTime, setStartTime] = useState(Date.now());
   const [isAnswered, setIsAnswered] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
@@ -42,6 +63,7 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
   const [showTranscript, setShowTranscript] = useState(false);
 
   const question = questions[currentIdx] || questions[0];
+  const lesson = question.type === 'sentence_order' ? orderLesson(question.correctAnswer) : undefined;
 
   // Dọn dẹp audio khi unmount
   useEffect(() => {
@@ -84,23 +106,26 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
     }
 
     const timer = setInterval(() => {
-      setTimeLeft((prev) => prev - 1);
+      if (question.type !== 'sentence_order' || !document.hidden) setTimeLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [timeLeft, isAnswered, isSuccess, isFailed, isAudioPlaying]);
+  }, [timeLeft, isAnswered, isSuccess, isFailed, isAudioPlaying, question]);
 
   const handleAnswerTimeout = () => {
+    if (answered.current) return;
+    answered.current = true;
     setIsAnswered(true);
     setIsCorrect(false);
     soundService.playError();
     if (onAnswerKnowledge && question?.knowledgeItemIds) {
-      onAnswerKnowledge(question.knowledgeItemIds, false, 30);
+      onAnswerKnowledge(question.knowledgeItemIds, false, challengeSeconds(question));
     }
   };
 
   const handleSelectOption = (opt: string) => {
-    if (isAnswered || !question) return;
+    if (answered.current || isAnswered || !question) return;
+    answered.current = true;
     const responseTimeSec = Math.max(0.5, (Date.now() - startTime) / 1000);
     setSelectedOption(opt);
     setIsAnswered(true);
@@ -121,6 +146,8 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
   };
 
   const handleNext = () => {
+    if (!answered.current) return;
+    answered.current = false;
     speechService.stop();
     setIsAudioPlaying(false);
     setShowTranscript(false);
@@ -128,7 +155,7 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
       setCurrentIdx((prev) => prev + 1);
       setSelectedOption(null);
       setIsAnswered(false);
-      setTimeLeft(30);
+      setTimeLeft(challengeSeconds(questions[currentIdx + 1]));
       setStartTime(Date.now());
     } else {
       // Đã hết 3 câu: Kiểm tra điều kiện vượt qua (tối thiểu 2/3 câu đúng)
@@ -144,13 +171,9 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
   };
 
   const handleRetry = () => {
-    setQuestions(
-      MasteryEngine.selectAdaptiveQuestions(
-        pool,
-        knowledgeMastery || {},
-        3
-      )
-    );
+    const next = prepareQuestions(pool, knowledgeMastery);
+    answered.current = false;
+    setQuestions(next);
     setCurrentIdx(0);
     setSelectedOption(null);
     setIsAnswered(false);
@@ -158,7 +181,7 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
     setCorrectCount(0);
     setIsFailed(false);
     setIsSuccess(false);
-    setTimeLeft(30);
+    setTimeLeft(challengeSeconds(next[0]));
     setStartTime(Date.now());
   };
 
@@ -183,7 +206,7 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
         {!isSuccess && !isFailed ? (
           <>
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+            <div className="flex items-center justify-between border-b border-stone-800 pb-3 pr-8">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-emerald-300 text-lg font-wuxia">
@@ -203,8 +226,13 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
             {/* Question prompt */}
             <div className="bg-stone-950/80 border border-stone-800 rounded-xl p-4">
               <p className="text-base sm:text-lg font-bold text-stone-100">
-                {question.prompt}
+                {lesson?.meaning ? `Chọn câu theo trật tự mẫu: ${lesson.meaning}` : question.prompt}
               </p>
+              {lesson && (
+                <p className="mt-2 text-sm text-amber-200">
+                  <strong>Gợi ý:</strong> {lesson.clue}
+                </p>
+              )}
             </div>
 
             {/* Audio controls for listening questions */}
@@ -288,12 +316,13 @@ export const ChallengeModal: React.FC<ChallengeModalProps> = ({
                     </span>
                   ) : (
                     <span className="text-xs font-bold text-red-400">
-                      Chưa chính xác! Hãy ghi nhớ kiến thức sau:
+                      {lesson ? (selectedOption ? 'Chưa khớp trật tự mẫu.' : 'Hết giờ. Cùng xem lại cách xếp câu.') :
+                        'Chưa chính xác! Hãy ghi nhớ kiến thức sau:'}
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-stone-300 italic">
-                  {question.explanation}
+                  {lesson?.phrases ? lesson.phrases.join(' · ') : question.explanation}
                 </p>
 
                 <div className="flex justify-end pt-1">

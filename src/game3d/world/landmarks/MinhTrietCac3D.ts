@@ -30,6 +30,7 @@ function wisdomMist() {
 }
 
 export class MinhTrietCac3D {
+  readonly shell;
   readonly root = anchor('minh_triet_cac', 750, 1180);
   private readonly lamps: Mesh[];
   private readonly mist = wisdomMist();
@@ -75,7 +76,7 @@ export class MinhTrietCac3D {
       }
       b.slab(x + .092, 2.25, -2.34, .139, .14, .023, RED);
     }
-    b.finish(this.root, 'Minh Triết Các · lục giác đình', material);
+    this.shell = b.finish(this.root, 'Minh Triết Các · lục giác đình', material);
 
     const glimmer = new Joinery();
     glimmer.lantern(0, 0, 0, .315, [0x36caff, 1.78], azure);

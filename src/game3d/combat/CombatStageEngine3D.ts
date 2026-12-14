@@ -2,12 +2,13 @@ import { PerspectiveCamera, Scene } from 'three';
 import type { CombatEnemy, EquipmentState, Gender } from '../../types/game';
 import { getLevelConfig, type LevelEnemyConfig } from '../../game/levels/levelConfig';
 import { EngineLoop } from '../core/EngineLoop';
+import { IdleCadence } from '../core/IdleCadence';
 import { RendererManager } from '../core/RendererManager';
 import { ResourceTracker } from '../core/ResourceTracker';
 import { createBoss3D } from '../entities/Boss3DFactory';
 import { createEnemy3D } from '../entities/Enemy3DFactory';
 import { Player3D } from '../entities/Player3D';
-import type { Disposable, QualityLevel } from '../types';
+import type { Disposable, QualityLevel, QualityPresetConfig } from '../types';
 import { CombatArenaBuilder3D } from './CombatArenaBuilder3D';
 import { CombatChoreographer3D, type DuelAction } from './CombatChoreographer3D';
 
@@ -53,6 +54,7 @@ export class CombatStageEngine3D implements Disposable {
   private readonly hero: Player3D;
   private readonly foe: ReturnType<typeof buildDuelEnemy>;
   private readonly loop: EngineLoop;
+  private readonly waiting = new IdleCadence(30, .25);
   readonly choreography: CombatChoreographer3D;
   private disposed = false;
 
@@ -60,7 +62,9 @@ export class CombatStageEngine3D implements Disposable {
     const { unitId, playerGender, playerEquipment, quality, bossPhase } = options;
     this.view = new RendererManager(parent, {
       quality, labels: false, maxPixelRatio: 1.75,
+      onDetail: detail => this.applyDetail(detail),
       onResize: (width, height) => {
+        this.waiting.reset();
         this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
       },
@@ -95,7 +99,11 @@ export class CombatStageEngine3D implements Disposable {
   getStats() { return this.view.getStats(); }
   private onContactFrame?: () => void;
   play(action: DuelAction, onContactFrame?: () => void) {
-    this.onContactFrame = onContactFrame;
+    this.waiting.reset();
+    // The React bridge also passes a callback for buffs/intro, which never
+    // have an impact frame. Do not keep an unfulfillable pending hit.
+    this.onContactFrame = action.type === 'player_attack' || action.type === 'enemy_attack'
+      ? onContactFrame : undefined;
     this.choreography.play(action);
   }
   pause() { this.loop.pause(); }
@@ -109,10 +117,15 @@ export class CombatStageEngine3D implements Disposable {
   setQuality(level: QualityLevel) {
     if (this.disposed || this.view.preset.level === level) return;
     this.view.setQuality(level, false);
-    this.arena.setQuality(this.view.preset);
-    this.choreography.setQuality(this.view.preset);
-    this.hero.setQuality(level);
-    this.foe.setQuality(level);
+    this.waiting.reset();
+    this.applyDetail(this.view.preset);
+  }
+
+  private applyDetail(detail: QualityPresetConfig) {
+    this.arena.setQuality(detail);
+    this.choreography.setQuality(detail);
+    this.hero.setQuality(detail);
+    this.foe.setQuality(detail);
   }
 
   private update(dt: number) {
@@ -120,8 +133,13 @@ export class CombatStageEngine3D implements Disposable {
     this.arena.update(dt, this.choreography.rage, this.choreography.shade);
   }
 
-  private render(dt: number) {
-    this.view.render(this.scene, this.camera, dt);
+  private render(dt: number): void | false {
+    // The first frame of an action and every pending contact bypass the cap.
+    const waiting = !this.choreography.current && !this.onContactFrame;
+    const sample = this.waiting.sample(dt, waiting);
+    if (sample === null) return false;
+    this.arena.setView(this.camera);
+    this.view.render(this.scene, this.camera, sample);
     if (this.onContactFrame && this.choreography.attackConnected) {
       const presented = this.onContactFrame;
       this.onContactFrame = undefined;

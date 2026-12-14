@@ -4,7 +4,7 @@ import {
   WebGLRenderer, type Camera, type Scene,
 } from 'three';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
-import type { Disposable, EnginePerformanceStats, QualityLevel } from '../types';
+import type { Disposable, EnginePerformanceStats, QualityLevel, QualityPresetConfig } from '../types';
 import type { EngineLoop } from './EngineLoop';
 import { FrameBudget, type Pressure } from './FrameBudget';
 import { PostProcessing } from './PostProcessing';
@@ -22,6 +22,8 @@ export interface RendererOptions {
   bloom?: boolean;
   alpha?: boolean;
   maxPixelRatio?: number;
+  /** Called on automatic changes, including a budget inherited from another scene. */
+  onDetail?: (preset: QualityPresetConfig) => void;
   onResize?: (width: number, height: number) => void;
 }
 
@@ -38,6 +40,7 @@ export class RendererManager implements Disposable {
   private readonly observer?: ResizeObserver;
   private readonly notice: HTMLDivElement;
   private budget: FrameBudget;
+  private appliedDetail: QualityLevel;
   private post?: PostProcessing;
   private currentScene?: Scene;
   private loop?: EngineLoop;
@@ -50,6 +53,7 @@ export class RendererManager implements Disposable {
 
   constructor(private readonly parent: HTMLElement, private readonly options: RendererOptions = {}) {
     this.quality = new QualityManager(options.quality);
+    this.appliedDetail = this.preset.level;
     const recent = recentBudget.get(parent.ownerDocument);
     this.budget = new FrameBudget(this.preset.level, recent?.level === this.preset.level ? recent.pressure : 0);
     this.renderer = new WebGLRenderer({
@@ -109,8 +113,7 @@ export class RendererManager implements Disposable {
     renderer.outputColorSpace = SRGBColorSpace;
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    const effects = this.budget.pressure < 2;
-    const shadows = effects && this.preset.shadowsEnabled;
+    const shadows = QUALITY_PRESETS[this.budget.detail].shadowsEnabled;
     if (renderer.shadowMap.enabled !== shadows) {
       renderer.shadowMap.enabled = shadows;
       // The post chain may be unsupported. Also invalidate direct-to-canvas
@@ -130,7 +133,9 @@ export class RendererManager implements Disposable {
     renderer.shadowMap.needsUpdate = true;
     // Count the entire frame including shadows and post passes, not just the final quad.
     renderer.info.autoReset = false;
-    this.canBloom = effects && this.preset.bloomEnabled && this.options.bloom !== false && !this.options.alpha &&
+    // Even the five-level scaled bloom chain costs 14–15 additional draws
+    // and full-size HDR buffers. Drop it before sacrificing moving shadows.
+    this.canBloom = !this.adaptive && this.preset.bloomEnabled && this.options.bloom !== false && !this.options.alpha &&
       (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
     if (!this.canBloom) this.releasePost();
   }
@@ -140,6 +145,7 @@ export class RendererManager implements Disposable {
     if (this.disposed) return;
     this.quality.setQuality(level, persist);
     this.budget = new FrameBudget(level);
+    this.appliedDetail = level;
     recentBudget.delete(this.parent.ownerDocument);
     if (this.contextLost) return;
     this.configure();
@@ -180,6 +186,10 @@ export class RendererManager implements Disposable {
       recentBudget.set(this.parent.ownerDocument, { level: this.preset.level, pressure: this.budget.pressure });
       this.configure();
       this.resize();
+    }
+    if (this.appliedDetail !== this.budget.detail) {
+      this.appliedDetail = this.budget.detail;
+      this.options.onDetail?.(QUALITY_PRESETS[this.appliedDetail]);
     }
     if (camera instanceof PerspectiveCamera && camera.aspect !== this.aspect) {
       camera.aspect = this.aspect;

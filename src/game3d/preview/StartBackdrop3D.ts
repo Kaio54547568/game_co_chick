@@ -4,6 +4,7 @@ import {
 } from 'three';
 import type { EquipmentState, Gender } from '../../types/game';
 import { EngineLoop } from '../core/EngineLoop';
+import { IdleCadence } from '../core/IdleCadence';
 import { RendererManager } from '../core/RendererManager';
 import { ResourceTracker } from '../core/ResourceTracker';
 import type { Disposable, UnitBiomePreset } from '../types';
@@ -96,6 +97,8 @@ export class StartBackdrop3D implements Disposable {
   private readonly resources = new ResourceTracker();
   private readonly view: RendererManager;
   private readonly loop: EngineLoop;
+  private readonly idle = new IdleCadence(30);
+  private dragging = false;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(42, 1, .3, 380);
   private readonly figure: CharacterPreview3D;
@@ -115,6 +118,10 @@ export class StartBackdrop3D implements Disposable {
     private readonly show: (visible: boolean) => void) {
     this.view = new RendererManager(host, {
       labels: false, bloom: false, maxPixelRatio: 1.5, onResize: (width, height) => this.resize(width, height),
+      onDetail: detail => {
+        this.petals.setQuality(detail);
+        this.lights.setQuality(detail);
+      },
     });
     try {
       const preset = this.view.preset;
@@ -140,6 +147,7 @@ export class StartBackdrop3D implements Disposable {
         new MeshStandardMaterial({ color: 0xc3bcad, roughness: .85 })));
       floor.rotation.x = -Math.PI / 2;
       floor.position.copy(origin);
+      floor.renderOrder = 200;
       floor.receiveShadow = true;
       this.scene.add(this.gate.root, group, mountains, this.figure.root, floor);
       const cache = this.resources.track(new TextureCache3D(preset));
@@ -173,7 +181,10 @@ export class StartBackdrop3D implements Disposable {
     }
   }
 
-  private readonly invalidate = () => this.loop?.resume('still');
+  private readonly invalidate = () => {
+    this.idle.reset();
+    this.loop?.resume('still');
+  };
 
   private readonly onLost = () => {
     this.ready = false;
@@ -193,9 +204,11 @@ export class StartBackdrop3D implements Disposable {
     this.invalidate();
   }
 
-  private render(dt: number) {
+  private render(dt: number): void | false {
     if (this.disposed || !this.height || !this.width) return;
     try {
+      const sample = this.idle.sample(dt, !this.dragging && !this.motion.matches);
+      if (sample === null) return false;
       const aspect = this.view.aspect;
       const origin = this.gate.root.position;
       const yaw = .085 * Math.sin(this.loop.elapsed * .11);
@@ -210,7 +223,7 @@ export class StartBackdrop3D implements Disposable {
       this.focus.copy(player.position);
       this.focus.y = 1.3;
       this.petals.update(0, this.focus);
-      this.view.render(this.scene, this.camera, dt);
+      this.view.render(this.scene, this.camera, sample);
       if (!this.ready) {
         this.ready = true;
         this.show(true);
@@ -230,7 +243,10 @@ export class StartBackdrop3D implements Disposable {
     this.invalidate();
   }
 
-  setDragging(active: boolean) { this.figure.setDragging(active); }
+  setDragging(active: boolean) {
+    this.dragging = active;
+    this.figure.setDragging(active);
+  }
   turn(radians: number) {
     if (this.disposed) return;
     this.figure.turn(radians);

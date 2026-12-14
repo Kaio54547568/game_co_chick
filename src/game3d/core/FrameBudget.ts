@@ -17,6 +17,12 @@ export class FrameBudget {
 
   constructor(readonly quality: QualityLevel, public pressure: Pressure = 0) {}
 
+  /** Detail can fall independently of the user's saved ceiling. */
+  get detail(): QualityLevel {
+    if (this.pressure === 2 || this.quality === 'low') return 'low';
+    return this.pressure === 1 ? 'medium' : this.quality;
+  }
+
   /** True only when the render targets need to change. */
   observe(dt: number): boolean {
     if (!(dt > 0) || !Number.isFinite(dt)) {
@@ -68,7 +74,7 @@ export class FrameBudget {
    * including screens whose CSS dimensions alone exceed a high-DPI budget. */
   pixelRatio(width: number, height: number, maxRatio: number): number {
     const area = width * height;
-    const pixels = this.pressure === 2 ? 921_600 : this.pressure === 1 ? 1_440_000 :
+    const pixels = this.pressure === 2 ? 640_000 : this.pressure === 1 ? 1_440_000 :
       this.quality === 'high' ? 2_621_440 : 1_572_864;
     const cap = Math.sqrt(pixels / area);
     // Preserve detail on the smaller duel canvas and high-DPI phones.

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { DialogueSequence } from './DialogueSequence';
+import { OrderAttempt, orderLesson } from '../services/sentenceOrder';
+import { OrderReview, SentenceOrder } from './SentenceOrder';
 import { soundService } from '../services/sound';
 import { speechService } from '../services/speechService';
 import {
@@ -90,8 +92,8 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
   const [selectedEvidence, setSelectedEvidence] = useState<number | null>(null);
   const [exerciseResult, setExerciseResult] = useState<{ isCorrect: boolean; feedback: string } | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
-  const [orderedWords, setOrderedWords] = useState<string[]>([]);
-  const [availableWords, setAvailableWords] = useState<string[]>([]);
+  const [exerciseRound, setExerciseRound] = useState(0);
+  const lesson = questData?.exercise.wordsToOrder ? orderLesson(questData.exercise.correctAnswer) : undefined;
 
   // Lấy dữ liệu nhiệm vụ Hộ Pháp theo Unit
   useEffect(() => {
@@ -102,11 +104,6 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
       setSelectedEvidence(null);
       setExerciseResult(null);
       setActiveTab('dialogue');
-
-      if (q.exercise.wordsToOrder) {
-        setAvailableWords([...q.exercise.wordsToOrder].sort(() => 0.5 - Math.random()));
-        setOrderedWords([]);
-      }
     }
     return () => {
       speechService.stop();
@@ -139,7 +136,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
   };
 
   // Handler: Nộp đáp án bài tập Hộ Pháp
-  const handleSubmitExercise = (option: string) => {
+  const handleSubmitExercise = (option: string, attempt?: OrderAttempt) => {
     if (!questData || exerciseResult?.isCorrect) return;
     setSelectedOption(option);
 
@@ -158,7 +155,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
         feedback = questData.exercise.explanation;
       }
     } else {
-      isCorrect = option === questData.exercise.correctAnswer;
+      isCorrect = attempt ? attempt.correct : option === questData.exercise.correctAnswer;
       feedback = isCorrect
         ? questData.exercise.explanation
         : 'Chưa chuẩn xác! Hãy xem lại mẹo làm bài và thử lại.';
@@ -168,45 +165,23 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
       soundService.playGong();
       setExerciseResult({ isCorrect: true, feedback });
 
-      if (onAnswerKnowledge && questData.exercise.knowledgeItemIds) {
-        onAnswerKnowledge(questData.exercise.knowledgeItemIds, true, 3);
-      }
-
       // Nếu đang trong tiến trình làm quest, tự động cập nhật sang 'completed'
       if (profile && onUpdateProfile && (currentStatus === 'in_progress' || currentStatus === 'not_started')) {
         const updated = GuardianService.solveExercise(GuardianService.acceptQuest(profile, selectedUnitId, npcId as GuardianId), selectedUnitId, npcId as GuardianId);
         onUpdateProfile(updated);
       }
+      // Apply mastery AFTER the quest snapshot. App uses a functional update
+      // for this callback; doing it first overwrote the answer in the save.
+      if (questData.exercise.knowledgeItemIds) {
+        onAnswerKnowledge?.(questData.exercise.knowledgeItemIds, true, attempt?.responseTimeSec ?? 3);
+      }
     } else {
       soundService.playError();
       setExerciseResult({ isCorrect: false, feedback });
-      if (onAnswerKnowledge && questData.exercise.knowledgeItemIds) {
-        onAnswerKnowledge(questData.exercise.knowledgeItemIds, false, 5);
+      if (questData.exercise.knowledgeItemIds) {
+        onAnswerKnowledge?.(questData.exercise.knowledgeItemIds, false, attempt?.responseTimeSec ?? 5);
       }
     }
-  };
-
-  // Handler: Sắp xếp từ (cho Đặng Trần Hà)
-  const handleAddWord = (word: string, idx: number) => {
-    soundService.playClick();
-    const newAvail = [...availableWords];
-    newAvail.splice(idx, 1);
-    setAvailableWords(newAvail);
-    setOrderedWords((prev) => [...prev, word]);
-  };
-
-  const handleRemoveWord = (word: string, idx: number) => {
-    soundService.playClick();
-    const newOrdered = [...orderedWords];
-    newOrdered.splice(idx, 1);
-    setOrderedWords(newOrdered);
-    setAvailableWords((prev) => [...prev, word]);
-  };
-
-  const handleSubmitOrderedSentence = () => {
-    if (!questData || orderedWords.length === 0) return;
-    const formed = orderedWords.join(' ');
-    handleSubmitExercise(formed);
   };
 
   // Handler: Báo công và nhận thưởng
@@ -215,6 +190,8 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
     soundService.playVictory();
     const result = GuardianService.claimReward(profile, selectedUnitId, npcId as GuardianId);
     onUpdateProfile(result.profile);
+    setExerciseResult(null);
+    setSelectedOption(null);
     setActiveTab('dialogue');
   };
 
@@ -954,61 +931,16 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
             )}
 
             {/* Sentence Unscramble Mode (for Đặng Trần Hà) */}
-            {questData.exercise.wordsToOrder ? (
-              <div className="space-y-2.5">
-                <div className="min-h-12 p-2.5 rounded-xl border-2 border-dashed border-blue-500/60 bg-stone-900 flex flex-wrap gap-1.5 items-center">
-                  {orderedWords.length === 0 ? (
-                    <span className="text-xs text-stone-500 italic">
-                      Nhấn vào các từ bên dưới để ghép thành câu hoàn chỉnh...
-                    </span>
-                  ) : (
-                    orderedWords.map((word, wIdx) => (
-                      <button
-                        key={wIdx}
-                        onClick={() => handleRemoveWord(word, wIdx)}
-                        className="px-2.5 py-1 rounded-lg bg-blue-900 border border-blue-400 text-blue-100 text-xs font-semibold hover:bg-blue-800 transition"
-                      >
-                        {word} ✕
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {availableWords.map((word, wIdx) => (
-                    <button
-                      key={wIdx}
-                      onClick={() => handleAddWord(word, wIdx)}
-                      className="px-2.5 py-1 rounded-lg bg-stone-800 border border-stone-700 hover:border-blue-400 text-stone-200 text-xs font-semibold active:scale-95 transition"
-                    >
-                      {word}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex justify-between items-center pt-1">
-                  <button
-                    onClick={() => {
-                      soundService.playClick();
-                      if (questData.exercise.wordsToOrder) {
-                        setAvailableWords([...questData.exercise.wordsToOrder]);
-                        setOrderedWords([]);
-                      }
-                    }}
-                    className="text-xs text-stone-400 hover:text-stone-200"
-                  >
-                    Xếp lại
-                  </button>
-
-                  <button
-                    onClick={handleSubmitOrderedSentence}
-                    disabled={orderedWords.length === 0}
-                    className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-stone-100 font-bold text-xs shadow active:scale-95 transition"
-                  >
-                    Kiểm tra câu
-                  </button>
-                </div>
-              </div>
+            {lesson ? (
+              <SentenceOrder
+                key={`${questData.id}:${exerciseRound}`}
+                lesson={lesson}
+                advanced={currentStatus === 'rewarded' && !exerciseResult}
+                submitText="Kiểm tra câu"
+                disabled={Boolean(exerciseResult?.isCorrect)}
+                onEdit={() => { if (exerciseResult) setExerciseResult(null); }}
+                onSubmit={attempt => handleSubmitExercise(attempt.sentence, attempt)}
+              />
             ) : (
               /* Multiple Choice Options */
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1055,7 +987,9 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
                     </>
                   )}
                 </div>
-                <p>{exerciseResult.feedback}</p>
+                {lesson ? (
+                  <OrderReview lesson={lesson} answer={selectedOption} correct={exerciseResult.isCorrect} />
+                ) : <p>{exerciseResult.feedback}</p>}
               </div>
             )}
           </div>
@@ -1246,6 +1180,7 @@ export const DialogueModal: React.FC<DialogueModalProps> = ({
                 onClick={() => {
                   soundService.playClick();
                   setActiveTab('exercise');
+                  setExerciseRound(round => round + 1);
                   setExerciseResult(null);
                   setSelectedOption(null);
                 }}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, Backpack, ListTodo, Settings2, Hand, Repeat2 } from 'lucide-react';
+import { BookOpen, Backpack, ListTodo, Settings2, Hand, Repeat2, Castle } from 'lucide-react';
 import { soundService } from '../services/sound';
 import { eventBus } from '../game/EventBus';
 
@@ -15,6 +15,8 @@ export interface InteractiveCandidateItem {
 interface BottomNavProps {
   onOpenQuests: () => void;
   onOpenVocabulary: () => void;
+  onOpenTower: () => void;
+  towerDue: number;
   onOpenInventory: () => void;
   onOpenSettings: () => void;
   isNearZone: boolean;
@@ -23,7 +25,7 @@ interface BottomNavProps {
   selectedIndex?: number;
 }
 
-export const BottomNav: React.FC<BottomNavProps> = ({ onOpenQuests, onOpenVocabulary, onOpenInventory, onOpenSettings, isNearZone, nearZonePrompt, candidates = [] }) => {
+export const BottomNav: React.FC<BottomNavProps> = ({ onOpenQuests, onOpenVocabulary, onOpenTower, towerDue, onOpenInventory, onOpenSettings, isNearZone, nearZonePrompt, candidates = [] }) => {
   const action = () => { soundService.playClick(); eventBus.emit('interactAction'); };
   const buttons = [
     { label: 'Việc cần làm', icon: ListTodo, onClick: onOpenQuests },
@@ -44,7 +46,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({ onOpenQuests, onOpenVocabu
           <span className="line-clamp-2">{nearZonePrompt || 'Nói chuyện'}</span>
         </button>
       </div>}
-      <nav aria-label="Công cụ" className="pointer-events-auto grid grid-cols-4 gap-1 rounded-2xl border border-white/15 bg-stone-950/78 p-1.5 shadow-xl backdrop-blur-md">
+      <nav aria-label="Công cụ" className="pointer-events-auto grid grid-cols-4 min-[430px]:grid-cols-5 gap-1 rounded-2xl border border-white/15 bg-stone-950/78 p-1.5 shadow-xl backdrop-blur-md">
+        <button onClick={() => { soundService.playClick(); onOpenTower(); }}
+          title="Tháp Văn Xương · Luyện tiếng Anh lớp 10–12" aria-label="Tháp Văn Xương"
+          className="relative col-span-4 flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl bg-amber-200 text-stone-950 hover:bg-amber-100 min-[430px]:col-span-1 min-[430px]:flex-col sm:min-w-16">
+          <Castle size={20} />
+          <b className="text-xs min-[430px]:text-[10px]">Luyện tháp</b>
+          {towerDue > 0 && <b className="absolute -right-1 -top-1 rounded-full bg-rose-700 px-1.5 text-[11px] text-white">{towerDue}</b>}
+        </button>
         {buttons.map(({ label, icon: Icon, onClick }) => <button key={label} onClick={() => { soundService.playClick(); onClick(); }} title={label} aria-label={label} className="flex min-h-11 min-w-11 flex-col items-center justify-center rounded-xl text-stone-100 hover:bg-white/10 active:scale-95 sm:min-w-16"><Icon size={20} /><span className="hidden text-[10px] sm:block">{label}</span></button>)}
       </nav>
     </div>

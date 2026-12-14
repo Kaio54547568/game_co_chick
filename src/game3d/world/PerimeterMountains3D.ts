@@ -66,6 +66,7 @@ export function buildPerimeterMountains3D(biome: UnitBiomePreset) {
     vertexColors: true, roughness: .97, flatShading: true,
   }));
   mountains.name = 'Trùng điệp · hai mươi hai đỉnh đá vôi';
+  mountains.renderOrder = 300; // behind terrain, before the infinite sky
   mountains.raycast = () => {};
   return mountains;
 }

@@ -243,6 +243,8 @@ export interface PlayerProfile {
   guardianQuestStates?: Record<string, Record<string, GuardianQuestStatus>>; // unitId -> npcId -> status
   studentQuestStates?: Record<string, StudentQuestStatus>; // questId -> status (independent mentor quests)
   knowledgeMastery: Record<string, KnowledgeMasteryState>;
+  /** Optional, additive. This path never changes which world units are unlocked. */
+  learningTower?: import('../learning/towerEngine').TowerJournal;
   lastSavedAt: number;
 
   // Multi-unit system (Grades 10, 11 & 12)

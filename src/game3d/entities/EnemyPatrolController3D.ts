@@ -65,7 +65,9 @@ export class EnemyPatrolController3D {
       facing.y += (this.direction * Math.PI / 2 - facing.y) * (1 - Math.exp(-12 * dt));
     }
     this.sync();
-    this.enemy.update(dt);
+    // A culled walk pose has no gameplay effect. Still advance the world-space
+    // patrol and any pending defeat fade so a returning target is correct.
+    if (this.enemy.root.visible || this.enemy.defeated) this.enemy.update(dt);
   }
 
   private sync(): void {

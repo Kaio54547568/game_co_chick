@@ -191,6 +191,8 @@ export function buildRoadPlazas3D(biome: UnitBiomePreset) {
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   }));
   carvings.name = 'Hoa sen · bát quái · bậc thềm';
+  // Opaque scenery and the inset bronze trim can reject shaded paving first.
+  pavingMesh.renderOrder = 100;
   pavingMesh.receiveShadow = carvings.receiveShadow = true;
   root.add(pavingMesh, carvings);
   return { root, material };

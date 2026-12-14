@@ -1,5 +1,6 @@
-import { Color, Group, Mesh, PlaneGeometry, Scene } from 'three';
+import { Color, Group, Mesh, PlaneGeometry, Scene, type Camera } from 'three';
 import { ResourceTracker } from '../core/ResourceTracker';
+import { StaticBatches } from '../core/StaticBatches';
 import type { Disposable, QualityPresetConfig, UnitBiomePreset } from '../types';
 import { createBrazierFlameMaterial, createVfxClock } from '../vfx/Shaders';
 import { AmbientWeather3D } from '../world/AmbientWeather3D';
@@ -150,6 +151,7 @@ function valley(b: Joinery, biome: UnitBiomePreset) {
 export class CombatArenaBuilder3D implements Disposable {
   private readonly resources = new ResourceTracker();
   private readonly clock = createVfxClock();
+  private readonly batches = new StaticBatches();
   private readonly fire = createBrazierFlameMaterial('#ff7923', this.clock);
   private readonly flames = new Group();
   private readonly sky: SkyDome3D;
@@ -173,12 +175,15 @@ export class CombatArenaBuilder3D implements Disposable {
     floor(stone, biome);
     // Receive foot shadows but don't let millimetre-thick inlays shadow the
     // adjacent tiles. Keep the carved railing and bronze basins as casters.
-    stone.finish(root, 'Thạch trận', finish, false);
+    const platform = stone.finish(root, 'Thạch trận', finish, false);
+    platform.renderOrder = 100;
     railAndBraziers(rail, this.flames, biome, this.fire);
     root.add(this.flames);
-    rail.finish(root, 'Lan can và đỉnh đồng', finish);
+    const balcony = rail.finish(root, 'Lan can và đỉnh đồng', finish);
     valley(distant, biome);
-    distant.finish(root, 'Vân sơn', finish, false);
+    const backdrop = distant.finish(root, 'Vân sơn', finish, false);
+    backdrop.renderOrder = 300;
+    this.batches.add(platform, balcony, backdrop);
     scene.add(this.resources.track(root));
     this.setQuality(quality);
     this.update(0, 0, 0);
@@ -186,7 +191,13 @@ export class CombatArenaBuilder3D implements Disposable {
 
   get bloomStrength() { return this.biome.bloomStrength; }
 
+  setView(camera: Camera) {
+    camera.updateMatrixWorld();
+    this.batches.update(camera, this.light.sun.castShadow);
+  }
+
   setQuality(quality: QualityPresetConfig) {
+    if (quality.shadowsEnabled) this.batches.restoreCasters();
     this.weather.setQuality(quality);
     this.light.setQuality(quality);
     // The fighters never leave the dais. Reserve texels for their silhouettes.

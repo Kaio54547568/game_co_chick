@@ -234,6 +234,7 @@ function nghê(b: Joinery, x: number, z: number, side: number) {
 }
 
 export class SonMon3D {
+  readonly shell;
   readonly root = anchor('son_mon', 450, 420);
   private readonly pendants: Mesh[] = [];
   private readonly clock = createVfxClock();
@@ -276,7 +277,7 @@ export class SonMon3D {
         b.slab(s * (1.39 + .08 * i), 6.19 + i * .24, .8, 1.04 - i * .2, .07, .06, [GOLD, .45]);
       }
     }
-    b.finish(this.root, 'Tam quan · nghê đá và hoành phi', material);
+    this.shell = b.finish(this.root, 'Tam quan · nghê đá và hoành phi', material);
     const silk = new Joinery();
     silk.lantern(0, 0, 0, .57, [0xf63918, .96], 0xffc956);
     const pendant = silk.finish(this.root, 'Đèn lồng', material, false);

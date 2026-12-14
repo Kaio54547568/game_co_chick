@@ -4,7 +4,7 @@ export const FIXED_STEP_SECONDS = 1 / 60;
 export const MAX_FRAME_SECONDS = 0.05;
 
 /**
- * Deterministic simulation, one presentation per animation frame. Use pause()
+ * Deterministic simulation, at most one presentation per animation frame. Use pause()
  * for combat or a covered preview; movement locks alone need not stop weather.
  * The visibility and context gates cannot undo a caller's explicit pause.
  */
@@ -22,7 +22,7 @@ export class EngineLoop implements Disposable {
 
   constructor(
     private readonly update: (dt: number, elapsed: number) => void,
-    private readonly render: (dt: number, interpolation: number) => void,
+    private readonly render: (dt: number, interpolation: number) => void | false,
   ) {}
 
   get fps(): number { return this.measuredFps; }
@@ -89,22 +89,22 @@ export class EngineLoop implements Disposable {
     const previous = this.lastTime;
     this.lastTime = time;
     const rawDt = previous === null ? 0 : Math.max(0, time - previous) / 1000;
-    // Use wall time, not the clamped simulation time, to avoid inflating FPS.
-    if (rawDt > 0) {
+    const presented = this.advance(rawDt);
+    // Measure presentations over wall time, not simulation or rAF ticks.
+    if (this.running && rawDt > 0) {
       this.sampleSeconds += rawDt;
-      this.sampleFrames++;
+      if (presented) this.sampleFrames++;
       if (this.sampleSeconds >= 0.5) {
         this.measuredFps = Math.round(this.sampleFrames / this.sampleSeconds);
         this.sampleSeconds = this.sampleFrames = 0;
       }
     }
-    this.advance(rawDt);
     this.schedule();
   };
 
   /** Also usable with a synthetic clock in headless tests after start(). */
-  advance(rawSeconds: number): void {
-    if (!this.running) return;
+  advance(rawSeconds: number): boolean {
+    if (!this.running) return false;
     const dt = Number.isFinite(rawSeconds) ? Math.min(MAX_FRAME_SECONDS, Math.max(0, rawSeconds)) : 0;
     this.accumulator += dt;
     // The catch-up limit is three simulation steps, even after a long stall.
@@ -112,8 +112,8 @@ export class EngineLoop implements Disposable {
       this.accumulator = Math.max(0, this.accumulator - FIXED_STEP_SECONDS);
       this.simulatedSeconds += FIXED_STEP_SECONDS;
       this.update(FIXED_STEP_SECONDS, this.simulatedSeconds);
-      if (!this.running) return; // e.g. an interaction synchronously opens combat
+      if (!this.running) return false; // e.g. an interaction synchronously opens combat
     }
-    this.render(dt, this.accumulator / FIXED_STEP_SECONDS);
+    return this.render(dt, this.accumulator / FIXED_STEP_SECONDS) !== false;
   }
 }
