@@ -81,3 +81,157 @@
 .animate-screen-shake {
   animation: shakeScreen 0.4s ease-in-out;
 }
+
+/* The HUD lives outside the renderer so a lost context cannot hide the
+   learning controls. Keep the sky, map and device edge gestures separate. */
+.world-wait {
+  background: linear-gradient(#071821bd, #081311ed), url('/assets/game/story/opening-path.png') center / cover;
+}
+.game-hud {
+  padding-inline: max(.75rem, env(safe-area-inset-left)) max(.75rem, env(safe-area-inset-right));
+}
+.game-controls { padding-right: max(.75rem, env(safe-area-inset-right)); }
+.game-map { right: max(.75rem, env(safe-area-inset-right)); }
+.game-map .map-panel {
+  max-height: calc(100dvh - 16rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+.map-panel > * { flex-shrink: 0; }
+.game-controls nav { background: rgb(14 21 23 / .86); }
+.game-toast > div { background: rgb(10 14 15 / .91); }
+.game-shell button:focus-visible {
+  outline: 2px solid #fbdb88;
+  outline-offset: 2px;
+}
+#game-container > canvas:focus { outline: none; }
+.game-settings > * { flex: none; }
+.graphics-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .25rem;
+  border-radius: .75rem;
+  padding: .2rem;
+  background: #262421;
+}
+.graphics-options button {
+  padding: .25rem;
+  min-height: 2.65rem;
+  border-radius: .6rem;
+  color: #efebe4;
+  line-height: 1.25;
+}
+.graphics-options button[aria-pressed=true] {
+  background: #f7d27b;
+  font-weight: 700;
+  color: #211a11;
+}
+.game-map button { min-height: 2rem; }
+.game-map button[title] { min-width: 2rem; }
+@media (pointer: coarse), (max-width: 640px) {
+  .game-map button { min-height: 2.5rem; }
+  .game-map button[title] { min-width: 2.5rem; }
+  .game-shell .game-map { top: 3.8rem; }
+  .game-hud button + button { display: none; }
+  .game-controls nav button { min-width: 2.75rem; }
+  .game-controls nav button span { display: none; }
+  .game-controls nav { min-height: 3.6rem; }
+  .world-action { max-width: min(57vw, 16rem); }
+  .game-settings button { min-height: 2.75rem; }
+  #game-container > output {
+    top: max(4.75rem, calc(env(safe-area-inset-top) + 4rem)) !important;
+    left: max(.75rem, env(safe-area-inset-left)) !important;
+    transform: none !important;
+    font-size: 10px !important;
+  }
+}
+@media (max-width: 358px) {
+  .game-controls { padding-right: max(.4rem, env(safe-area-inset-right)); }
+  .game-joystick { bottom: max(5.3rem, env(safe-area-inset-bottom)); }
+  .game-joystick > div { width: 6rem; height: 6rem; }
+}
+@media (max-height: 570px) {
+  .game-hud button + button { display: none; }
+  .game-shell .game-map { top: 3.6rem; }
+  .game-map .map-panel { max-height: calc(100dvh - 8.5rem); }
+  .game-map:has(.map-panel) { z-index: 45; }
+  .game-hud img { width: 2.25rem; height: 2.25rem; }
+  .game-controls { padding-top: 0; padding-left: 0; }
+  .game-toast { top: max(.8rem, env(safe-area-inset-top)); }
+  .game-toast > div { max-width: 42vw; }
+}
+
+/* Keep real fighters visible during attacks, phase changes and results.
+   The question panel scrolls independently; a long answer cannot resize GL. */
+.duel-overlay {
+  --duel-gap: clamp(.4rem, 1.1dvh, .85rem);
+  padding: max(.75rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right))
+    max(.75rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+  background: radial-gradient(ellipse at 50% 20%, #193539, #0c1417 72%);
+}
+.duel-shell {
+  max-width: 58rem;
+  max-height: 72rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto min(44dvh, 54vw, 31rem) minmax(0, 1fr);
+  grid-template-areas: "header" "health" "stage" "lesson";
+  gap: var(--duel-gap);
+}
+.duel-header { grid-area: header; }
+.duel-life { grid-area: health; }
+.duel-stage { grid-area: stage; }
+.duel-result, .duel-questions {
+  grid-area: lesson;
+  min-width: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.duel-questions > :not(:first-child) { margin-top: .6rem; }
+.duel-briefing > div > * { flex-shrink: 0; }
+.duel-questions button { min-height: 2.45rem; }
+.duel-result > div { padding: 1rem; gap: .75rem; }
+.duel-result > div > .rounded-full { height: 2.8rem; width: 2.8rem; }
+.duel-feedback > div:last-child { flex-wrap: wrap; justify-content: end; }
+.duel-feedback button { white-space: normal; }
+.duel-damage {
+  font-size: clamp(1.25rem, 3vw, 2.2rem);
+  text-shadow: 0 2px 3px #31130f, 0 0 14px #000, 0 0 6px #ab3023;
+  animation: duel-damage-rise .96s .24s both;
+}
+.duel-critical { animation-delay: .32s; }
+@keyframes duel-damage-rise {
+  from { transform: translateY(18px) scale(.8); opacity: 0; }
+  12% { transform: translateY(4px) scale(1.1); opacity: 1; }
+  75% { opacity: 1; }
+  to { transform: translateY(-16px); opacity: 0; }
+}
+@media (max-width: 639px), (max-height: 740px) {
+  .duel-shell { grid-template-rows: auto auto min(36dvh, 57vw) minmax(0, 1fr); }
+  .duel-header > div { gap: .25rem; }
+  .duel-header > div > * { font-size: .685rem; padding: .18rem .4rem; }
+  .duel-questions { padding: .6rem; }
+  .duel-questions button { min-height: 2.55rem; }
+  .duel-questions button svg { flex-shrink: 0; }
+  .duel-feedback > div:last-child { display: flex; width: 100%; }
+  .duel-feedback button { flex: 1; padding-inline: .4rem; justify-content: center; }
+  .duel-briefing > div { padding: .875rem; gap: .75rem; }
+  .duel-result > div { gap: .5rem; padding: .75rem; }
+}
+@media (orientation: landscape) and (max-height: 600px) {
+  .duel-shell {
+    max-width: 75rem;
+    grid-template-columns: minmax(0, 44fr) minmax(0, 56fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: "header lesson" "health lesson" "stage lesson";
+  }
+  .duel-questions p { font-size: .875rem; line-height: 1.4; }
+  .duel-feedback { flex-direction: column; align-items: stretch; }
+  .duel-header .size-10 { height: 2rem; width: 2rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .duel-damage { animation-name: duel-damage-fade; }
+  .duel-shell * { transition-duration: 0s; }
+}
+@keyframes duel-damage-fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }

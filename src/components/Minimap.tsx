@@ -11,13 +11,14 @@ import {
   Minimize2,
   ChevronDown,
   ChevronUp,
-  Shield,
-  Award,
-  Sparkles,
   Target,
 } from 'lucide-react';
 
+type PlayerPosition = { x: number; y: number; yaw?: number };
+const compact = '(pointer: coarse), (max-width: 767px), (max-height: 570px)';
+
 interface MinimapProps {
+  blocked?: boolean;
   profile: PlayerProfile;
   currentQuest?: Quest;
   onOpenQuestModal: () => void;
@@ -25,44 +26,54 @@ interface MinimapProps {
 
 export const Minimap: React.FC<MinimapProps> = ({
   profile,
+  blocked = false,
   currentQuest,
   onOpenQuestModal,
 }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [isCollapsed, setIsCollapsed] = useState<boolean>(() => typeof window !== 'undefined' && (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768));
-  const [playerPos, setPlayerPos] = useState<{ x: number; y: number }>({ x: 550, y: 560 });
+  const [isCollapsed, setIsCollapsed] = useState(() => typeof window !== 'undefined' && window.matchMedia(compact).matches);
+  const [playerPos, setPlayerPos] = useState<PlayerPosition>({ x: 450, y: 560, yaw: 0 });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const currentUnitId = profile.selectedUnitId || 'g10-u01';
   const levelConfig = getLevelConfig(currentUnitId);
 
-  // Listen for player movement from WorldScene
+  // Don't leave an expanded desktop map over the action bar after resizing.
+  // Listen only for breakpoint transitions, not every resize frame.
   useEffect(() => {
-    const handlePlayerMoved = (data: { x: number; y: number }) => {
-      setPlayerPos(data);
+    const media = window.matchMedia(compact);
+    const collapseIfSmall = () => {
+      if (media.matches) {
+        setIsCollapsed(true);
+        setIsExpanded(false);
+      }
     };
-
-    eventBus.on('playerMoved', handlePlayerMoved);
-    return () => {
-      eventBus.off('playerMoved', handlePlayerMoved);
-    };
+    media.addEventListener('change', collapseIfSmall);
+    return () => media.removeEventListener('change', collapseIfSmall);
   }, []);
 
-  // Keyboard shortcut: 'M' toggles Minimap
   useEffect(() => {
+    if (isCollapsed) return;
+    return eventBus.on('playerMoved', (next: PlayerPosition) => {
+      setPlayerPos(prev => prev.x === next.x && prev.y === next.y && prev.yaw === next.yaw ? prev : next);
+    });
+  }, [isCollapsed]);
+
+  useEffect(() => {
+    if (blocked) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return;
-      }
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]'))) return;
       if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         soundService.playClick();
-        setIsExpanded((prev) => !prev);
+        setIsCollapsed(false);
+        setIsExpanded(isCollapsed || !isExpanded);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [blocked, isCollapsed, isExpanded]);
 
   // Draw the 2D Minimap Canvas
   useEffect(() => {
@@ -189,6 +200,24 @@ export const Minimap: React.FC<MinimapProps> = ({
     const plX = playerPos.x * scaleX;
     const plY = playerPos.y * scaleY;
 
+    // World yaw is measured from +Z (south) toward +X (east); the north-up
+    // canvas uses clockwise angles from +X. Never rotate the authored map.
+    if (playerPos.yaw !== undefined && Number.isFinite(playerPos.yaw)) {
+      const heading = Math.PI / 2 - playerPos.yaw;
+      const radius = isExpanded ? 36 : 23;
+      const glow = ctx.createRadialGradient(plX, plY, 3, plX, plY, radius);
+      glow.addColorStop(0, 'rgba(255,224,112,.9)');
+      glow.addColorStop(1, 'rgba(255,193,53,.2)');
+      ctx.beginPath();
+      ctx.moveTo(plX, plY);
+      ctx.arc(plX, plY, radius, heading - .51, heading + .51);
+      ctx.closePath();
+      ctx.fillStyle = glow;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,218,115,.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
     ctx.fillStyle = '#fde047';
     ctx.beginPath();
     ctx.arc(plX, plY, 4, 0, Math.PI * 2);
@@ -199,7 +228,7 @@ export const Minimap: React.FC<MinimapProps> = ({
     ctx.beginPath();
     ctx.arc(plX, plY, 7, 0, Math.PI * 2);
     ctx.stroke();
-  }, [playerPos, levelConfig, isExpanded, profile.unitProgress]);
+  }, [playerPos, levelConfig, isExpanded, isCollapsed, profile.unitProgress]);
 
   // Compute distance and direction to active quest objective target
   const getNextWaypointHint = () => {
@@ -242,7 +271,7 @@ export const Minimap: React.FC<MinimapProps> = ({
   const waypoint = getNextWaypointHint();
 
   return (
-    <div className="absolute top-16 sm:top-28 right-2 sm:right-4 z-40 flex flex-col items-end gap-1.5 pointer-events-none select-none" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+    <div className="game-map absolute top-16 sm:top-28 right-2 sm:right-4 z-40 flex flex-col items-end gap-1.5 pointer-events-none select-none" style={{ marginTop: 'env(safe-area-inset-top)' }}>
       {/* Floating Toggle Pill */}
       <div className="pointer-events-auto flex items-center gap-1.5">
         <button
@@ -250,6 +279,7 @@ export const Minimap: React.FC<MinimapProps> = ({
             soundService.playClick();
             setIsCollapsed(!isCollapsed);
           }}
+          aria-expanded={!isCollapsed}
           className="px-2.5 py-1 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-amber-600/50 text-amber-300 text-[11px] font-bold shadow-lg backdrop-blur-md flex items-center gap-1 active:scale-95 transition"
         >
           <Compass className="w-3.5 h-3.5 text-amber-400" />
@@ -274,7 +304,7 @@ export const Minimap: React.FC<MinimapProps> = ({
       {/* Main Minimap Canvas Box */}
       {!isCollapsed && (
         <div
-          className={`pointer-events-auto bg-stone-950/95 border-2 border-amber-600/70 rounded-2xl overflow-hidden shadow-2xl backdrop-blur-md transition-all duration-300 flex flex-col ${
+          className={`map-panel max-w-[calc(100vw-1.5rem)] pointer-events-auto bg-stone-950/95 border-2 border-amber-600/70 rounded-2xl overflow-hidden shadow-2xl backdrop-blur-md transition-all duration-300 flex flex-col ${
             isExpanded ? 'w-80 sm:w-96' : 'w-48 sm:w-56'
           }`}
         >
@@ -292,6 +322,7 @@ export const Minimap: React.FC<MinimapProps> = ({
           <div className="relative bg-stone-950 flex items-center justify-center p-1">
             <canvas
               ref={canvasRef}
+              aria-label="Bản đồ hướng Bắc. Hình quạt vàng chỉ hướng nhân vật."
               width={isExpanded ? 360 : 210}
               height={isExpanded ? 225 : 131}
               className="rounded-lg border border-stone-800 w-full object-contain"
@@ -317,9 +348,9 @@ export const Minimap: React.FC<MinimapProps> = ({
           </div>
 
           {/* Compact Objective & Waypoint Navigation Guide */}
-          <div
+          <button
             onClick={onOpenQuestModal}
-            className="p-2 bg-stone-900/95 hover:bg-stone-850 border-t border-stone-800 cursor-pointer transition group"
+            className="p-2 text-left bg-stone-900/95 hover:bg-stone-850 border-t border-stone-800 cursor-pointer transition group"
           >
             <div className="flex items-center justify-between text-[10px] text-amber-400 font-bold mb-0.5">
               <span className="flex items-center gap-1">
@@ -343,7 +374,7 @@ export const Minimap: React.FC<MinimapProps> = ({
                 {waypoint.dir}
               </span>
             </div>
-          </div>
+          </button>
         </div>
       )}
     </div>
